@@ -18,9 +18,9 @@
 
 | 插件 | 定位与职责 | `EnabledByDefault` | 主要依赖 |
 | --- | --- | --- | --- |
-| **`LuauFlowCore`** | **必选底座。** 薄 UE WorldSubsystem 桥接（`ULuauFlowSubsystem`）、独占 `StepDriver` 凭据、只读查询 `LF.query.*`、`ILuauFlowMigrationTarget`，以及仅限编辑器的 `LuauFlowEditor`（依赖图原子热重载、Visual Logger、`luau-lsp` 类型导出、VSCode TCP DAP、`.luauc` 纯字节码打包） | `true`（默认） | 仅依赖 UE Core（零 AIModule / GAS / Mass*） |
+| **`LuauFlowCore`** | **必选底座。** 薄 UE WorldSubsystem 桥接（`ULuauFlowSubsystem`）、独占 `StepDriver` 凭据、共享 Virtual 脚本绑定（`ULuauFlowScriptBinding` 与组合 Virtual 路由，供 `UWorldSubsystem` / `UGameplayAbility` 宿主使用）、`OnRuntimeUnavailableDelegate`、可选受限同步数值公式转发、只读查询 `LF.query.*`、`ILuauFlowMigrationTarget`，以及仅限编辑器的 `LuauFlowEditor`（依赖图原子热重载、Visual Logger、`luau-lsp` 类型导出、VSCode TCP DAP、`.luauc` 纯字节码打包） | `true`（默认） | 仅依赖 UE Core（零 AIModule / GAS / Mass*） |
 | **`LuauFlowActor`** | 按需启用的最小 Object/Actor 宿主绑定（`ULuauFlowComponent`、`ILuauFlowActorIntentExecutor`、可选 16 字节 `SyncedState` 表现镜像） | `false` | `LuauFlowCore` |
-| **`LuauFlowActorGAS`** | 按需启用的 Gameplay Ability System 桥接（`ULuauFlowGASSubsystem`、`ActorGAS.buffer.yaml`） | `false` | `LuauFlowCore`、`LuauFlowActor`、`GameplayAbilities` |
+| **`LuauFlowActorGAS`** | 按需启用的 Gameplay Ability System 桥接（`ULuauFlowGASSubsystem`、`UAbilityTask_RunLuauScript`、支持 `oneof` 实体/TargetData 槽与 `SetByCaller` map 的 `ApplyEffectToTarget`、同步 Luau 公式结算 `ULuauFlowGameplayEffectExecutionCalculation`、`ActorGAS.buffer.yaml`） | `false` | `LuauFlowCore`、`LuauFlowActor`、`GameplayAbilities` |
 | **`LuauFlowMass`** | 按需启用的最小 Mass ECS 绑定（`UMassLuauFlowTrait`、`ILuauFlowMassIntentExecutor`、线程安全 `InboundStaging`、冻结 Fragment 权限注册表） | `false` | `LuauFlowCore`、`MassGameplay` |
 | **`LuauFlowMassStandard`** | 按需启用的标准 UE Mass 移动、VAT 渲染与每客户端 Replication Bubble | `false` | `LuauFlowCore`、`LuauFlowMass`、`MassGameplay`、`MassAI` |
 | **`LuauFlowMassActorBridge`** | 按需启用的 Actor ↔ Mass 无损重绑交接，保留 48 位 `EntityId` 与黑板状态（零链接依赖 `LuauFlowActor`） | `false` | `LuauFlowCore`、`LuauFlowMass`、`MassGameplay` |
@@ -79,10 +79,10 @@ python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundl
 
 完整的架构说明、Luau 脚本编写、自定义 Buffer 协议生成、UE 接入与编辑器工具链教程请查阅 **[LuauFlow 用户指南](https://github.com/LuauFlow/LuauFlow)**（位于 `LuauFlow` 仓库的 `UserGuide/README.md`）：
 
-- **03 · 快速开始**：自定义 `*.buffer.yaml` 协议、三端代码生成与最小守卫巡逻示例
-- **04 · Luau 脚本编写**：`--!strict` HFSM、池化协程调度器与零 GC 最佳实践
-- **05 · Unreal Engine 接入**：`LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`、Actor↔Mass 重绑与 GAS
-- **06 · 高级主题**：联机预设、确定性锁步回放、原子热重载、Visual Logger、DAP 与 `.luauc` 打包
+- **03 · 快速开始**：自定义 `*.buffer.yaml` 协议（`schema: 1` 含 `struct`/`oneof`/`repeated`/`map`）、三端代码生成与最小守卫巡逻示例
+- **04 · Luau 脚本编写**：`--!strict` HFSM、池化协程调度器、终态可靠交付、纯数值公式规范与零 GC 最佳实践
+- **05 · Unreal Engine 接入**：`LuauFlowCore`、共享 Virtual `ULuauFlowScriptBinding`、`LuauFlowActor`、`LuauFlowActorGAS`（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑
+- **06 · 高级主题**：C/C++ 嵌入与同步数值求值、联机预设、确定性锁步回放、原子热重载、Visual Logger、DAP 与混合 `.luauc` 打包
 
 ---
 

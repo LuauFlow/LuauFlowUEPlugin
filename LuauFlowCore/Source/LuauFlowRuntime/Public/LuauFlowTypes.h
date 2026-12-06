@@ -199,6 +199,12 @@ struct LUAUFLOWRUNTIME_API FLuauFlowWorldConfig
     TOptional<uint32> ScriptWatchdogMs;
 
     UPROPERTY(EditAnywhere, Category = "VM")
+    bool bEnableNumericFormulaEval = false;
+
+    UPROPERTY(EditAnywhere, Category = "VM", meta = (ClampMin = "1"))
+    uint32 NumericFormulaSafepointBudget = 1024;
+
+    UPROPERTY(EditAnywhere, Category = "VM")
     uint32 MaxVMMemoryMB = 256;
 
     UPROPERTY(EditAnywhere, Category = "VM")

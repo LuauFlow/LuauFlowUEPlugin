@@ -17,11 +17,15 @@
 #include "LuauFlowGASBridge.generated.h"
 
 class UAbilitySystemComponent;
+class UGameplayAbility;
 class UGameplayEffect;
 class ULuauFlowComponent;
 class ULuauFlowGASSubsystem;
+class ULuauFlowScriptBinding;
 struct FAbilityEndedData;
 struct FGameplayEventData;
+struct FHitResult;
+namespace lf::gen::ActorGAS { class ApplyEffectToTargetView; }
 
 UCLASS(ClassGroup = (LuauFlow), meta = (BlueprintSpawnableComponent))
 class LUAUFLOWACTORGAS_API ULuauFlowGASBridge : public UActorComponent
@@ -45,6 +49,12 @@ public:
     UPROPERTY(EditAnywhere, Category = "LuauFlow|GAS")
     TMap<FName, TSubclassOf<UGameplayEffect>> EffectMap;
 
+    UPROPERTY(EditAnywhere, Category = "LuauFlow|GAS")
+    TArray<FGameplayTag> AllowedSetByCallerTags;
+
+    UPROPERTY(EditAnywhere, Category = "LuauFlow|GAS")
+    TMap<FGameplayTag, float> DefaultSetByCaller;
+
     // Bind again after replacing the ASC, changing the whitelist, or reusing a pooled owner.
     bool BindToFlowEntity();
     // Call before explicitly detaching or migrating the owner's LuauFlow component.
@@ -59,6 +69,8 @@ private:
     friend class ULuauFlowGASSubsystem;
     friend class FLuauFlowGASDispatcher;
     friend class FLuauFlowGASQueryProvider;
+    friend class FLuauFlowAbilityScriptExecutor;
+    friend class UAbilityTask_RunLuauScript;
     struct FActiveAbility
     {
         FGameplayAbilitySpecHandle SpecHandle;
@@ -73,14 +85,18 @@ private:
         TArray<TPair<FObjectKey, bool>, TInlineAllocator<1>> EndedInstances;
     };
 
-    void AttachASC();
-    void DetachASC(ULuauFlowGASSubsystem& Subsystem);
+    void AttachASC(UAbilitySystemComponent* SourceASC = nullptr);
+    void DetachASC(ULuauFlowGASSubsystem* Subsystem);
+    void DetachVirtualASC();
     bool ReadAttribute(lf::NameId Name, float& Value) const;
     bool HasTag(lf::NameId Name) const;
     bool TryActivate(lf::NameId Name, const FLuauFlowActionTicket& Ticket);
     bool CancelByTag(lf::NameId Name);
     void CancelByToken(uint32 Token);
     bool ApplyEffect(lf::NameId Name, float Level);
+    bool ApplyEffectToTarget(const lf::gen::ActorGAS::ApplyEffectToTargetView& Effect, AActor* Target,
+        const FLuauFlowActionTicket& Ticket, const UGameplayAbility* SourceAbility = nullptr,
+        const FHitResult* Hit = nullptr);
     static void CancelAbility(UAbilitySystemComponent& Component, const FActiveAbility& Active);
     FLuauFlowHandle GetEventTarget(uint64 Generation) const;
     void OnTagChanged(FGameplayTag Tag, int32 Count, uint64 Generation);
@@ -90,6 +106,7 @@ private:
 
     TWeakObjectPtr<ULuauFlowGASSubsystem> GAS;
     TWeakObjectPtr<ULuauFlowComponent> FlowComponent;
+    TWeakObjectPtr<ULuauFlowScriptBinding> VirtualBinding;
     TWeakObjectPtr<UAbilitySystemComponent> ASC;
     FLuauFlowHandle BoundHandle;
     uint16 BoundEpoch = 0;
@@ -98,6 +115,7 @@ private:
     TMap<lf::NameId, FGameplayTag> Tags;
     TMap<lf::NameId, FGameplayTag> Abilities;
     TMap<lf::NameId, TWeakObjectPtr<UClass>> Effects;
+    TMap<lf::NameId, FGameplayTag> SetByCallerTags;
     TMap<FGameplayTag, lf::NameId> TagNames;
     TMap<FGameplayTag, lf::NameId> EventNames;
     FGameplayTagContainer EventFilter;
@@ -108,4 +126,5 @@ private:
     FPendingActivation* PendingActivation = nullptr;
     uint64 ASCGeneration = 0;
     bool bDetachingASC = false;
+    bool bVirtualBinding = false;
 };

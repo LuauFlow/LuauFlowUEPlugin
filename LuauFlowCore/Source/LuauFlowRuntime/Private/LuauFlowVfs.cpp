@@ -51,10 +51,11 @@ bool ULuauFlowSubsystem::ConfigureVfs(FString& OutError)
             BytecodeDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), WorldConfig.EditorBytecodeDirectory);
         }
 #endif
-        if (IsDeterministicExecution() && !IFileManager::Get().FileExists(*(BytecodeDirectory / TEXT("det_verified.manifest"))))
+        const FString DeterministicManifest = BytecodeDirectory / TEXT("deterministic_verified.manifest");
+        if (IsDeterministicExecution() && !IFileManager::Get().FileExists(*DeterministicManifest) &&
+            !IFileManager::Get().FileExists(*(BytecodeDirectory / TEXT("det_verified.manifest"))))
         {
-            OutError = FString::Printf(TEXT("Deterministic bytecode-only boot requires %s"),
-                *(BytecodeDirectory / TEXT("det_verified.manifest")));
+            OutError = FString::Printf(TEXT("Deterministic bytecode-only boot requires %s"), *DeterministicManifest);
             return false;
         }
     }
@@ -106,7 +107,9 @@ bool ULuauFlowSubsystem::ReadScript(void* Context, const char* VirtualPath, std:
     const bool bBytecodeOnly = !Subsystem.BytecodeDirectory.IsEmpty();
     const FString Request = UTF8_TO_TCHAR(VirtualPath);
     const bool bBytecode = Request.EndsWith(TEXT(".luauc"), ESearchCase::CaseSensitive);
-    const bool bManifest = Request.Equals(TEXT("@luauflow-gen/det_verified.manifest"), ESearchCase::CaseSensitive);
+    const bool bManifest = Request.Equals(TEXT("@luauflow-gen/det_verified.manifest"), ESearchCase::CaseSensitive) ||
+        Request.Equals(TEXT("@luauflow-gen/deterministic_verified.manifest"), ESearchCase::CaseSensitive) ||
+        Request.Equals(TEXT("@luauflow-gen/numeric_verified.manifest"), ESearchCase::CaseSensitive);
     // The core probes bytecode first. Loose-source builds load the current .luau files.
     if (bBytecodeOnly != (bBytecode || bManifest))
     {
@@ -127,7 +130,7 @@ bool ULuauFlowSubsystem::ReadScript(void* Context, const char* VirtualPath, std:
     }
 
     const FString RelativePath = Request.Mid(Slash + 1);
-    const FString Path = bManifest ? Subsystem.BytecodeDirectory / TEXT("det_verified.manifest") :
+    const FString Path = bManifest ? Subsystem.BytecodeDirectory / RelativePath :
         bBytecodeOnly ? Subsystem.BytecodeDirectory / Alias / RelativePath : *Root / RelativePath;
 
     LLM_SCOPE_BYTAG(LuauFlow);

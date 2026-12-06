@@ -22,6 +22,18 @@ messages:
       - { name: EventTag, type: name }
       - { name: Instigator, type: handle }
       - { name: Magnitude, type: f32 }
+  - name: AbilityScriptStarted
+    id: 0x1203
+    dir: in
+    fields:
+      - { name: Instigator, type: handle }
+      - { name: Avatar, type: handle }
+      - { name: TargetEntity, type: handle }
+      - { name: TargetSlotCount, type: u16 }
+      - { name: ParamTag, type: name }
+      - { name: AbilityLevel, type: f32 }
+      - { name: Magnitude, type: f32 }
+      - { name: CustomScalars, type: 'map<name, f32>', max_count: 64 }
   - name: TryActivateAbility
     id: 0x1280
     dir: out
@@ -43,3 +55,26 @@ messages:
     fields:
       - { name: EffectName, type: name }
       - { name: Level, type: f32 }
+  - name: AbilityScriptFinished
+    id: 0x1283
+    dir: out
+    dispatch: range
+    fields:
+      - { name: Result, type: Core.ActionResult }
+      - { name: ReasonTag, type: name }
+      - { name: OutcomeCode, type: i32 }
+  - name: ApplyEffectToTarget
+    id: 0x1284
+    dir: out
+    dispatch: range
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: EffectName, type: name }
+      - { name: Level, type: f32 }
+      - name: EffectTarget
+        type: oneof
+        branches:
+          - { name: Entity, tag: 1, type: handle, required: true }
+          - { name: Slot, tag: 2, type: u16 }
+      - { name: SetByCaller, type: 'map<name, f32>', max_count: 64 }

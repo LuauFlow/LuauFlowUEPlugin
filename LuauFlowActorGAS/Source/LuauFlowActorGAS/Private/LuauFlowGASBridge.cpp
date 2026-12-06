@@ -68,13 +68,13 @@ void ULuauFlowGASBridge::UnbindFromFlowEntity()
         Subsystem->UnregisterBridge(*this);
     }
 }
-void ULuauFlowGASBridge::AttachASC()
+void ULuauFlowGASBridge::AttachASC(UAbilitySystemComponent* SourceASC)
 {
     if (ASC.IsValid() || bDetachingASC || !GAS.IsValid())
     {
         return;
     }
-    UAbilitySystemComponent* Component = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner());
+    UAbilitySystemComponent* Component = SourceASC ? SourceASC : UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GetOwner());
     if (!IsValid(Component))
     {
         return;
@@ -94,6 +94,16 @@ void ULuauFlowGASBridge::AttachASC()
         if (!Pair.Key.IsNone() && Pair.Value)
         {
             Effects.Add(Flow.InternName(Pair.Key.ToString()), Pair.Value.Get());
+        }
+    }
+    for (const FGameplayTag Tag : AllowedSetByCallerTags)
+    {
+        if (Tag.IsValid())
+        {
+            if (const lf::NameId Name = Flow.InternName(Tag.ToString()))
+            {
+                SetByCallerTags.Add(Name, Tag);
+            }
         }
     }
 
@@ -152,7 +162,19 @@ void ULuauFlowGASBridge::AttachASC()
     EndedDelegate = Component->OnAbilityEnded.AddUObject(this, &ULuauFlowGASBridge::OnAbilityEnded, ASCGeneration, GAS);
 }
 
-void ULuauFlowGASBridge::DetachASC(ULuauFlowGASSubsystem& Subsystem)
+void ULuauFlowGASBridge::DetachVirtualASC()
+{
+    if (bDetachingASC)
+    {
+        return;
+    }
+    DetachASC(GAS.Get());
+    VirtualBinding.Reset();
+    BoundHandle = {};
+    BoundEpoch = 0;
+}
+
+void ULuauFlowGASBridge::DetachASC(ULuauFlowGASSubsystem* Subsystem)
 {
     if (bDetachingASC)
     {
@@ -170,12 +192,12 @@ void ULuauFlowGASBridge::DetachASC(ULuauFlowGASSubsystem& Subsystem)
     }
 
     UAbilitySystemComponent* Component = ASC.Get();
-    if (Component)
+    if (Component && IsValid(Subsystem))
     {
         // Synchronous endings already consumed their tickets through OnAbilityEnded.
         for (const FActiveAbility& Active : ActiveAbilities)
         {
-            Subsystem.TrackDetachedAbility(*Component, Active.SpecHandle, Active.Instance, Active.Ticket);
+            Subsystem->TrackDetachedAbility(*Component, Active.SpecHandle, Active.Instance, Active.Ticket);
         }
     }
 
@@ -201,6 +223,7 @@ void ULuauFlowGASBridge::DetachASC(ULuauFlowGASSubsystem& Subsystem)
     Tags.Reset();
     Abilities.Reset();
     Effects.Reset();
+    SetByCallerTags.Reset();
     TagNames.Reset();
     EventNames.Reset();
     ActiveAbilities.Reset();
@@ -302,7 +325,8 @@ bool ULuauFlowGASBridge::TryActivate(lf::NameId Name, const FLuauFlowActionTicke
                     {
                         CancelAbility(*Component, {Handle, Key, Ticket, Tag});
                         // Unbind can run inside ActivateAbility before GAS returns the new instance.
-                        if (ULuauFlowGASSubsystem* Subsystem = CompletionGAS.Get(); Subsystem && IsValid(Component))
+                        if (ULuauFlowGASSubsystem* Subsystem = CompletionGAS.Get();
+                            Subsystem && IsValid(Component))
                         {
                             return Subsystem->TrackDetachedAbility(*Component, Handle, Key, Ticket);
                         }
@@ -404,7 +428,7 @@ bool ULuauFlowGASBridge::ApplyEffect(lf::NameId Name, float Level)
     const TWeakObjectPtr<UClass>* Effect = Effects.Find(Name);
     UClass* EffectClass = Effect ? Effect->Get() : nullptr;
     UAbilitySystemComponent* Component = ASC.Get();
-    if (!Component || !EffectClass || !FMath::IsFinite(Level))
+    if (!Component || !Component->IsOwnerActorAuthoritative() || !EffectClass || !FMath::IsFinite(Level))
     {
         return false;
     }
@@ -414,11 +438,117 @@ bool ULuauFlowGASBridge::ApplyEffect(lf::NameId Name, float Level)
     return Spec.IsValid() && Component->ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied();
 }
 
+bool ULuauFlowGASBridge::ApplyEffectToTarget(const ActorGAS::ApplyEffectToTargetView& Effect, AActor* Target,
+    const FLuauFlowActionTicket& Ticket, const UGameplayAbility* SourceAbility, const FHitResult* Hit)
+{
+    ULuauFlowGASSubsystem* Subsystem = GAS.Get();
+    UAbilitySystemComponent* SourceASC = ASC.Get();
+    const UWorld* World = Subsystem ? Subsystem->GetWorld() : nullptr;
+    // GAS checks the target ASC when applying the spec. Validate the source before building it.
+    if (!World || !SourceASC || !SourceASC->IsOwnerActorAuthoritative() || SourceASC->GetWorld() != World ||
+        !IsValid(Target) || Target->GetWorld() != World)
+    {
+        return false;
+    }
+    UAbilitySystemComponent* TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
+    if (!IsValid(TargetASC) || TargetASC->GetWorld() != World)
+    {
+        return false;
+    }
+
+    lf::NameId Name = 0;
+    float Level = 0.0f;
+    if (!Effect.TryGetEffectName(Name) || Name == 0 || !Effect.TryGetLevel(Level) || !FMath::IsFinite(Level))
+    {
+        return false;
+    }
+    const TWeakObjectPtr<UClass>* EffectClassEntry = Effects.Find(Name);
+    UClass* EffectClass = EffectClassEntry ? EffectClassEntry->Get() : nullptr;
+    if (!EffectClass)
+    {
+        return false;
+    }
+
+    TArray<TPair<FGameplayTag, float>, TInlineAllocator<64>> Magnitudes;
+    for (const auto& Pair : DefaultSetByCaller)
+    {
+        if (!Pair.Key.IsValid() || !AllowedSetByCallerTags.Contains(Pair.Key) || !FMath::IsFinite(Pair.Value))
+        {
+            return false;
+        }
+        Magnitudes.Emplace(Pair.Key, Pair.Value);
+    }
+    for (uint16 Index = 0; Index < Effect.SetByCallerCount(); ++Index)
+    {
+        lf::NameId Key = 0;
+        float Value = 0.0f;
+        if (!Effect.TryGetSetByCaller(Index, Key, Value) || !FMath::IsFinite(Value))
+        {
+            return false;
+        }
+        const FGameplayTag* Tag = SetByCallerTags.Find(Key);
+        if (!Tag)
+        {
+            return false;
+        }
+        Magnitudes.Emplace(*Tag, Value);
+    }
+
+    // GAS delegates can end the source ability and release its binding during application.
+    const FLuauFlowActionTicket CopiedTicket = Ticket;
+    const TWeakObjectPtr<ULuauFlowSubsystem> CompletionFlow(Subsystem->Flow.Get());
+    const TWeakObjectPtr<ULuauFlowGASSubsystem> CompletionGAS(Subsystem);
+    FGameplayEffectContextHandle Context;
+    if (SourceAbility)
+    {
+        const TOptional<FHitResult> HitCopy = Hit ? TOptional<FHitResult>(*Hit) : TOptional<FHitResult>();
+        Context = SourceAbility->MakeEffectContext(SourceAbility->GetCurrentAbilitySpecHandle(),
+            SourceAbility->GetCurrentActorInfo()).Duplicate();
+        if (!Context.IsValid())
+        {
+            return false;
+        }
+        if (HitCopy.IsSet())
+        {
+            Context.AddHitResult(HitCopy.GetValue(), true);
+        }
+    }
+    else
+    {
+        Context = SourceASC->MakeEffectContext();
+    }
+    const FGameplayEffectSpecHandle Spec = SourceASC->MakeOutgoingSpec(EffectClass, Level, Context);
+    if (!Spec.IsValid())
+    {
+        return false;
+    }
+    for (const auto& Pair : Magnitudes)
+    {
+        Spec.Data->SetSetByCallerMagnitude(Pair.Key, Pair.Value);
+    }
+
+    const FActiveGameplayEffectHandle Applied = SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data, TargetASC);
+    if (ULuauFlowGASSubsystem* LiveGAS = CompletionGAS.Get(); LiveGAS && CompletionFlow.IsValid() &&
+        LiveGAS->Flow == CompletionFlow.Get())
+    {
+        using lf::gen::Core::ActionResult;
+        LiveGAS->SubmitCompletion(CopiedTicket,
+            Applied.WasSuccessfullyApplied() ? ActionResult::Succeeded : ActionResult::Failed);
+    }
+    return true;
+}
+
 FLuauFlowHandle ULuauFlowGASBridge::GetEventTarget(uint64 Generation) const
 {
     if (Generation != ASCGeneration || bDetachingASC || !ASC.IsValid() || !GAS.IsValid())
     {
         return {};
+    }
+    if (bVirtualBinding)
+    {
+        const ULuauFlowScriptBinding* Binding = VirtualBinding.Get();
+        return Binding && Binding->IsActive() && GAS->IsRunning() &&
+            Binding->GetRuntimeId() == GAS->Flow->GetRuntimeId() ? Binding->GetHandle() : FLuauFlowHandle{};
     }
     const FLuauFlowHandle Handle = GAS->GetLiveHandle(*this);
     if (BoundHandle.IsValid() &&

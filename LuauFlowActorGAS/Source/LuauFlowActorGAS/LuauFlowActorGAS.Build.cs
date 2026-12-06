@@ -9,7 +9,7 @@ public class LuauFlowActorGAS : ModuleRules
         CppStandard = CppStandardVersion.Cpp20;
         PublicDependencyModuleNames.AddRange(new[]
         {
-            "Core", "CoreUObject", "Engine", "GameplayAbilities", "GameplayTags", "LuauFlowRuntime"
+            "Core", "CoreUObject", "Engine", "GameplayAbilities", "GameplayTags", "GameplayTasks", "LuauFlowRuntime"
         });
         PrivateDependencyModuleNames.Add("LuauFlowActor");
     }

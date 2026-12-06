@@ -4,6 +4,7 @@
 #include "Containers/Deque.h"
 #include "LuauFlowDispatcher.h"
 #include "LuauFlowPresentationTypes.h"
+#include "LuauFlowScriptBinding.h"
 #include "LuauFlowStepDriver.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "luauflow/runtime.hpp"
@@ -27,6 +28,8 @@ public:
     lf::SchemaStatus RegisterSchema(std::string_view Name, uint64 Hash, std::span<const std::string_view> Imports,
         bool bDeterministic, std::span<const lf::MessageMeta> Messages, std::span<const lf::FlagExtension> FlagExtensions);
     bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
+    lf::NumericEvalStatus RegisterNumericFormula(const FString& VirtualPath, uint32 Arity,
+        lf::NumericFormulaHandle& OutHandle, uint32 SafepointBudget = 0);
     bool RegisterHostDispatcher(lf::HostType HostType, lf::IBufferDispatcher* Dispatcher);
     bool RegisterBeforeDestroyEntity(ELuauFlowHostType HostType, FOnLuauFlowBeforeDestroyEntity Callback);
     bool RegisterRangeDispatcher(uint16 FirstId, uint16 LastId, lf::IBufferDispatcher* Dispatcher);
@@ -43,6 +46,7 @@ private:
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowConfigureRuntime, FLuauFlowRuntimeBootContext&);
 DECLARE_MULTICAST_DELEGATE(FOnLuauFlowRuntimeLifecycle);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLuauFlowRuntimeUnavailable, uint64, ELuauFlowRuntimeUnavailableReason);
 DECLARE_MULTICAST_DELEGATE(FOnLuauFlowStepBoundary);
 // Data is a borrowed, validated Outbound frame. It is reset after the delegate returns.
 DECLARE_MULTICAST_DELEGATE_FourParams(FOnLuauFlowOutboundReady, const uint8*, uint32, uint32, uint32);
@@ -85,12 +89,17 @@ public:
 
     static FLuauFlowWorldConfig ResolveConfig(const FLuauFlowWorldConfig& Config);
     bool BootWithConfig(const FLuauFlowWorldConfig& Config);
+    // Call at a game-thread boundary after host producers have quiesced.
+    bool ResetRuntime();
 
     ELuauFlowVMState GetVMState() const { return VMState; }
     bool ShouldRunVM() const;
     ELuauFlowCompletionAuthority GetCompletionAuthority() const;
     ELuauFlowEntitySpawnPolicy GetEntitySpawnPolicy() const;
+    ELuauFlowStepDriver GetStepDriverMode() const { return WorldConfig.StepDriverMode.GetValue(); }
     bool IsDeterministicExecution() const;
+    lf::NumericEvalStatus EvaluateNumericFormula(lf::NumericFormulaHandle Handle, TConstArrayView<double> Inputs,
+        double& OutResult);
     uint64 GetActionCatalogHash() const { return ActionCatalogHash; }
     const TMap<FString, FString>& GetScriptRoots() const { return VfsRoots; }
     static TArray<FLuauFlowNativeType> GetBuiltinFunctionTypes();
@@ -142,12 +151,15 @@ public:
 
     const lf::Runtime* GetRuntime() const;
     uint64 GetRuntimeId() const { return RuntimeId; }
+    ULuauFlowScriptBinding* FindScriptBinding(FLuauFlowHandle Handle) const;
     static bool IsVisualLogEnabled();
 
     // Register schemas, dispatchers, query providers and other native capabilities before Boot.
     FOnLuauFlowConfigureRuntime OnConfigureRuntimeDelegate;
     FOnLuauFlowRuntimeLifecycle OnRuntimeStartedDelegate;
     FOnLuauFlowRuntimeLifecycle OnRuntimeResetDelegate;
+    // A boot rejected before the native runtime assigns an ID reports zero.
+    FOnLuauFlowRuntimeUnavailable OnRuntimeUnavailableDelegate;
     // Wraps a fresh step or debugger resume. AfterStep runs after the Outbound borrow has ended.
     FOnLuauFlowStepBoundary OnBeforeStepDelegate;
     FOnLuauFlowStepBoundary OnAfterStepDelegate;
@@ -156,6 +168,7 @@ public:
 
 private:
     friend class FLuauFlowRuntimeBootContext;
+    friend class ULuauFlowScriptBinding;
     friend class UMassLuauFlowStepProcessor;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FLuauFlowExternalFrameQueueTest;
@@ -163,6 +176,7 @@ private:
 #endif
 
     class FQueryProviderAdapter;
+    class FVirtualDispatcher;
 
     void DrainAuthorizedExternalFramesForMassPhase(FMassStepConsumerKey Key,
         TArray<FLuauFlowPendingExternalFrame>& OutFrames);
@@ -185,11 +199,14 @@ private:
     bool FinishStep(lf::StepStatus Status);
     void FinishDeinitialize();
     void RefreshVMState();
+    void NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason Reason);
+    bool BeforeDestroyVirtual(FLuauFlowHandle Handle);
+    void FlushPendingBindingStops();
 
     bool ConfigureVfs(FString& OutError);
     bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
     bool RegisterQueryProvider(ILuauFlowQueryProvider* Provider);
-    void ResetRuntime();
+    void ReleaseRuntime();
     static bool ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
         std::size_t* OutSize, bool* bOutBytecode, lf::VfsFreeFn* OutFree);
     static void FreeScript(void* Context, std::uint8_t* Data);
@@ -206,6 +223,7 @@ private:
     ILuauFlowStepDriver* ActiveDriver = nullptr;
     uint64 ActiveDriverId = 0;
     uint64 RuntimeId = 0;
+    uint64 LastUnavailableRuntimeId = 0;
     uint64 ActionCatalogHash = 0;
 
     FLuauFlowWorldConfig WorldConfig;
@@ -214,6 +232,14 @@ private:
     TArray<FString> PendingReloadModules;
     TDeque<FLuauFlowPendingExternalFrame> PendingExternalFrames;
     TMap<ELuauFlowHostType, FOnLuauFlowBeforeDestroyEntity> BeforeDestroyCallbacks;
+    TUniquePtr<FVirtualDispatcher> VirtualDispatcher;
+    TOptional<FOnLuauFlowBeforeDestroyEntity> UserBeforeDestroyVirtual;
+    lf::IBufferDispatcher* UserVirtualDispatcher = nullptr;
+
+    UPROPERTY(Transient)
+    TMap<uint64, TObjectPtr<ULuauFlowScriptBinding>> ScriptBindings;
+
+    TSet<uint64> PendingBindingStops;
     TSet<uint64> DestroyingEntities;
     ELuauFlowVMState VMState = ELuauFlowVMState::Uninitialized;
     uint32 LastExecutedFrameIndex = 0;
@@ -223,4 +249,7 @@ private:
     bool bHotReloading = false;
     bool bDeinitializing = false;
     bool bPendingShutdown = false;
+    bool bResettingRuntime = false;
+    bool bNotifyingUnavailable = false;
+    bool bNotifiedBootFailureWithoutId = false;
 };

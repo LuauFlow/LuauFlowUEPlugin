@@ -18,9 +18,9 @@ All optional extension plugins set `"EnabledByDefault": false` so unused modules
 
 | Plugin | Role | `EnabledByDefault` | Key Dependencies |
 | --- | --- | --- | --- |
-| **`LuauFlowCore`** | **Required.** Thin UE WorldSubsystem bridge (`ULuauFlowSubsystem`), exclusive `StepDriver` token, read-only `LF.query.*`, `ILuauFlowMigrationTarget`, and Editor tooling (`LuauFlowEditor`: atomic hot reload, Visual Logger, `luau-lsp` type export, VSCode TCP DAP, `.luauc` bytecode packaging) | `true` (default) | Engine Core only (zero AIModule / GAS / Mass*) |
+| **`LuauFlowCore`** | **Required.** Thin UE WorldSubsystem bridge (`ULuauFlowSubsystem`), exclusive `StepDriver` token, shared Virtual `ULuauFlowScriptBinding` & composite Virtual router (for `UWorldSubsystem` / `UGameplayAbility` hosts), `OnRuntimeUnavailableDelegate`, opt-in synchronous numeric formula evaluation bridge, read-only `LF.query.*`, `ILuauFlowMigrationTarget`, and Editor tooling (`LuauFlowEditor`: atomic hot reload, Visual Logger, `luau-lsp` type export, VSCode TCP DAP, `.luauc` bytecode packaging) | `true` (default) | Engine Core only (zero AIModule / GAS / Mass*) |
 | **`LuauFlowActor`** | Opt-in minimal Object/Actor host binding (`ULuauFlowComponent`, `ILuauFlowActorIntentExecutor`, optional 16-byte `SyncedState` mirror) | `false` | `LuauFlowCore` |
-| **`LuauFlowActorGAS`** | Opt-in Gameplay Ability System bridge (`ULuauFlowGASSubsystem`, `ActorGAS.buffer.yaml`) | `false` | `LuauFlowCore`, `LuauFlowActor`, `GameplayAbilities` |
+| **`LuauFlowActorGAS`** | Opt-in Gameplay Ability System bridge (`ULuauFlowGASSubsystem`, `UAbilityTask_RunLuauScript`, `ApplyEffectToTarget` with `oneof` Entity/TargetData Slot & `SetByCaller` map, `ULuauFlowGameplayEffectExecutionCalculation` sync Luau formula evaluator, `ActorGAS.buffer.yaml`) | `false` | `LuauFlowCore`, `LuauFlowActor`, `GameplayAbilities` |
 | **`LuauFlowMass`** | Opt-in minimal Mass ECS binding (`UMassLuauFlowTrait`, `ILuauFlowMassIntentExecutor`, thread-safe `InboundStaging`, frozen Fragment access registry) | `false` | `LuauFlowCore`, `MassGameplay` |
 | **`LuauFlowMassStandard`** | Opt-in standard UE Mass movement, VAT presentation, and per-client Replication Bubbles | `false` | `LuauFlowCore`, `LuauFlowMass`, `MassGameplay`, `MassAI` |
 | **`LuauFlowMassActorBridge`** | Opt-in lossless Actor ↔ Mass entity rebinding preserving 48-bit `EntityId` and blackboard (zero link dependency on `LuauFlowActor`) | `false` | `LuauFlowCore`, `LuauFlowMass`, `MassGameplay` |
@@ -79,10 +79,10 @@ Enable `LuauFlowMass`, `LuauFlowActorGAS`, `LuauFlowMassStandard`, or `LuauFlowM
 
 Full architecture, scripting, custom Buffer protocol authoring, UE integration guides, and Editor tooling documentation live in the **[LuauFlow User Guide](https://github.com/LuauFlow/LuauFlow)** (`UserGuide/README.md` in the `LuauFlow` repository):
 
-- **03 · Getting Started**: Custom `*.buffer.yaml` protocols, code generation, and minimal Guard patrol example
-- **04 · Luau Scripting**: `--!strict` HFSM, pooled coroutine scheduler, and zero-GC practices
-- **05 · Unreal Engine Integration**: `LuauFlowCore`, `LuauFlowActor`, `LuauFlowMass`, Actor↔Mass Rebind, and GAS
-- **06 · Advanced Topics**: Networking presets, deterministic lockstep replay, atomic hot reload, Visual Logger, DAP, and `.luauc` bytecode packaging
+- **03 · Getting Started**: Custom `*.buffer.yaml` (`schema: 1`, including `struct` / `oneof` / `repeated` / `map`), code generation, and minimal Guard patrol example
+- **04 · Luau Scripting**: `--!strict` HFSM, pooled coroutine scheduler, reliable terminal delivery, pure numeric formula rules, and zero-GC practices
+- **05 · Unreal Engine Integration**: `LuauFlowCore`, shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowActorGAS` (`UAbilityTask_RunLuauScript`, `ApplyEffectToTarget`, `ULuauFlowGameplayEffectExecutionCalculation`), `LuauFlowMass`, and Actor↔Mass Rebind
+- **06 · Advanced Topics**: C/C++ embedding & sync numeric eval, networking presets, deterministic lockstep replay, atomic hot reload, Visual Logger, DAP, and mixed `.luauc` bytecode packaging
 
 ---
 

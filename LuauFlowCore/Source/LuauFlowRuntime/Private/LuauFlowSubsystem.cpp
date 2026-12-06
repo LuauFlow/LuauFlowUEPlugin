@@ -8,6 +8,7 @@
 #include "LuauFlowStats.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Templates/UnrealTemplate.h"
+#include "UObject/StrongObjectPtr.h"
 #if ENABLE_VISUAL_LOG && !UE_BUILD_SHIPPING
 #include "VisualLogger/VisualLogger.h"
 #endif
@@ -254,14 +255,68 @@ lf::SchemaStatus FLuauFlowRuntimeBootContext::RegisterSchema(std::string_view Na
         Name, Hash, Imports, bDeterministic, Messages, FlagExtensions) : lf::SchemaStatus::Frozen;
 }
 
+class ULuauFlowSubsystem::FVirtualDispatcher final : public lf::IBufferDispatcher
+{
+public:
+    explicit FVirtualDispatcher(ULuauFlowSubsystem& InFlow) : Flow(InFlow) {}
+
+    bool Dispatch(const lf::MessageView& Message, lf::Handle Target, const lf::ActionTicket* Ticket) override
+    {
+        const FLuauFlowHandle Handle = LuauFlow::ToUE(Target);
+        if (const auto* Registered = Flow.ScriptBindings.Find(Handle.Raw))
+        {
+            const auto Executor = (*Registered)->GetExecutor();
+            if (!Executor || Flow.VMState != ELuauFlowVMState::Running)
+            {
+                return false;
+            }
+            if (const auto Cancel = Message.ReadAs<lf::gen::Core::CancelAction>())
+            {
+                Executor->CancelAction(Handle, Cancel->Token);
+                return true;
+            }
+            if (const auto Despawn = Message.ReadAs<lf::gen::Core::RequestDespawn>())
+            {
+                Executor->HandleRequestDespawn(Handle, Despawn->Reason);
+                return true;
+            }
+            const FLuauFlowActionTicket Credential = Ticket ? LuauFlow::ToUE(*Ticket) : FLuauFlowActionTicket{};
+            return Executor->SupportsIntent(Message.MessageId) &&
+                Executor->ExecuteIntent(Handle, Message, Ticket ? &Credential : nullptr);
+        }
+        return Flow.UserVirtualDispatcher && Flow.UserVirtualDispatcher->Dispatch(Message, Target, Ticket);
+    }
+
+private:
+    ULuauFlowSubsystem& Flow;
+};
+
 bool FLuauFlowRuntimeBootContext::RegisterHostDispatcher(lf::HostType HostType, lf::IBufferDispatcher* Dispatcher)
 {
+    if (HostType == lf::HostType::Virtual)
+    {
+        if (!Subsystem.Runtime || !Dispatcher || Subsystem.UserVirtualDispatcher)
+        {
+            return false;
+        }
+        Subsystem.UserVirtualDispatcher = Dispatcher;
+        return true;
+    }
     return Subsystem.Runtime && Subsystem.Runtime->RegisterHostDispatcher(HostType, Dispatcher);
 }
 
 bool FLuauFlowRuntimeBootContext::RegisterBeforeDestroyEntity(ELuauFlowHostType HostType,
     FOnLuauFlowBeforeDestroyEntity Callback)
 {
+    if (HostType == ELuauFlowHostType::Virtual)
+    {
+        if (!Callback.IsBound() || Subsystem.UserBeforeDestroyVirtual.IsSet())
+        {
+            return false;
+        }
+        Subsystem.UserBeforeDestroyVirtual = MoveTemp(Callback);
+        return true;
+    }
     if (HostType == ELuauFlowHostType::Invalid || !Callback.IsBound() || Subsystem.BeforeDestroyCallbacks.Contains(HostType))
     {
         return false;
@@ -334,6 +389,34 @@ const FLuauFlowWorldConfig& FLuauFlowRuntimeBootContext::GetWorldConfig() const
     return Subsystem.WorldConfig;
 }
 
+lf::NumericEvalStatus FLuauFlowRuntimeBootContext::RegisterNumericFormula(const FString& VirtualPath,
+    uint32 Arity, lf::NumericFormulaHandle& OutHandle, uint32 SafepointBudget)
+{
+    OutHandle = {};
+    if (!IsInGameThread() || !Subsystem.Runtime || Subsystem.GetVMState() != ELuauFlowVMState::Booting)
+    {
+        return lf::NumericEvalStatus::InvalidState;
+    }
+    if (!Subsystem.WorldConfig.bEnableNumericFormulaEval || Subsystem.GetWorld()->GetNetMode() == NM_Client)
+    {
+        return lf::NumericEvalStatus::Disabled;
+    }
+    const FTCHARToUTF8 Utf8Path(*VirtualPath, VirtualPath.Len());
+    return Subsystem.Runtime->RegisterNumericFormula(
+        {Utf8Path.Get(), static_cast<std::size_t>(Utf8Path.Length())}, Arity, OutHandle, SafepointBudget);
+}
+
+lf::NumericEvalStatus ULuauFlowSubsystem::EvaluateNumericFormula(lf::NumericFormulaHandle Handle,
+    TConstArrayView<double> Inputs, double& OutResult)
+{
+    if (!IsInGameThread() || !Runtime)
+    {
+        return lf::NumericEvalStatus::InvalidState;
+    }
+    SCOPE_CYCLE_COUNTER(STAT_LuauFlow_NumericEval);
+    return Runtime->EvaluateNumeric(Handle, {Inputs.GetData(), static_cast<std::size_t>(Inputs.Num())}, OutResult);
+}
+
 ULuauFlowSubsystem::ULuauFlowSubsystem() = default;
 ULuauFlowSubsystem::~ULuauFlowSubsystem() = default;
 
@@ -390,12 +473,12 @@ void ULuauFlowSubsystem::Deinitialize()
 void ULuauFlowSubsystem::FinishDeinitialize()
 {
     bPendingShutdown = false;
-    DeselectStepDriver();
+    NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason::WorldTeardown);
     if (Runtime)
     {
         Runtime->Shutdown();
     }
-    ResetRuntime();
+    ReleaseRuntime();
     ActionCatalog.Reset();
     ActionCatalogHash = 0;
     StepDrivers.Reset();
@@ -405,6 +488,7 @@ void ULuauFlowSubsystem::FinishDeinitialize()
     OnConfigureRuntimeDelegate.Clear();
     OnRuntimeStartedDelegate.Clear();
     OnRuntimeResetDelegate.Clear();
+    OnRuntimeUnavailableDelegate.Clear();
     OnBeforeStepDelegate.Clear();
     OnAfterStepDelegate.Clear();
     OnOutboundReadyDelegate.Clear();
@@ -412,17 +496,71 @@ void ULuauFlowSubsystem::FinishDeinitialize()
     Super::Deinitialize();
 }
 
-void ULuauFlowSubsystem::ResetRuntime()
+bool ULuauFlowSubsystem::ResetRuntime()
 {
+    check(IsInGameThread());
+    if (bInStep || bHotReloading || bDeinitializing || bResettingRuntime || bNotifyingUnavailable ||
+        VMState == ELuauFlowVMState::Booting || !DestroyingEntities.IsEmpty())
+    {
+        return false;
+    }
+    VMState = ELuauFlowVMState::Uninitialized;
+    ReleaseRuntime();
+    ActionCatalog.Reset();
+    ActionCatalogHash = 0;
+    VfsRoots.Reset();
+    return true;
+}
+
+void ULuauFlowSubsystem::ReleaseRuntime()
+{
+    TGuardValue<bool> Resetting(bResettingRuntime, true);
+    NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason::Reset);
+    DeselectStepDriver();
     const bool bHadRuntime = Runtime.IsValid();
     Runtime.Reset();
+    RuntimeId = 0;
     QueryProviderAdapters.Reset();
     BeforeDestroyCallbacks.Reset();
+    UserBeforeDestroyVirtual.Reset();
+    UserVirtualDispatcher = nullptr;
+    VirtualDispatcher.Reset();
     PendingReloadModules.Reset();
     if (bHadRuntime)
     {
         OnRuntimeResetDelegate.Broadcast();
     }
+}
+
+void ULuauFlowSubsystem::NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason Reason)
+{
+    const uint64 OldId = RuntimeId ? RuntimeId : (Runtime ? Runtime->GetRuntimeId() : 0);
+    if (bNotifyingUnavailable || (OldId != 0 && LastUnavailableRuntimeId == OldId) ||
+        (OldId == 0 && (Reason != ELuauFlowRuntimeUnavailableReason::BootFailed || bNotifiedBootFailureWithoutId)))
+    {
+        return;
+    }
+    TGuardValue<bool> Notifying(bNotifyingUnavailable, true);
+    if (OldId != 0)
+    {
+        LastUnavailableRuntimeId = OldId;
+    }
+    else
+    {
+        bNotifiedBootFailureWithoutId = true;
+    }
+    while (!ScriptBindings.IsEmpty())
+    {
+        TStrongObjectPtr<ULuauFlowScriptBinding> Binding;
+        {
+            auto It = ScriptBindings.CreateIterator();
+            Binding.Reset(It.Value().Get());
+            It.RemoveCurrent();
+        }
+        Binding->RuntimeUnavailable(OldId, Reason);
+    }
+    PendingBindingStops.Reset();
+    OnRuntimeUnavailableDelegate.Broadcast(OldId, Reason);
 }
 
 FLuauFlowWorldConfig ULuauFlowSubsystem::ResolveConfig(const FLuauFlowWorldConfig& Config)
@@ -516,6 +654,13 @@ bool ULuauFlowSubsystem::ValidateConfig(FString& OutError) const
         return false;
     }
 
+    if (WorldConfig.bEnableNumericFormulaEval &&
+        (IsDeterministicExecution() || WorldConfig.NumericFormulaSafepointBudget == 0))
+    {
+        OutError = TEXT("Numeric formula evaluation requires non-deterministic execution and a positive safepoint budget");
+        return false;
+    }
+
     if (IsDeterministicExecution())
     {
         if (StepDriverMode != ELuauFlowStepDriver::ExternalLogicFrame || WorldConfig.FixedDtMs <= 0)
@@ -559,7 +704,8 @@ bool ULuauFlowSubsystem::ValidateConfig(FString& OutError) const
 bool ULuauFlowSubsystem::FailBoot(const FString& Error)
 {
     VMState = ELuauFlowVMState::Faulted;
-    ResetRuntime();
+    NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason::BootFailed);
+    ReleaseRuntime();
     ActionCatalog.Reset();
     ActionCatalogHash = 0;
     VfsRoots.Reset();
@@ -576,15 +722,19 @@ bool ULuauFlowSubsystem::IsPassiveWorld() const
 bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
 {
     check(IsInGameThread());
-    if (bDeinitializing || bInStep || !DestroyingEntities.IsEmpty() || VMState == ELuauFlowVMState::Booting ||
+    if (bDeinitializing || bInStep || bResettingRuntime || bNotifyingUnavailable ||
+        !DestroyingEntities.IsEmpty() || VMState == ELuauFlowVMState::Booting ||
         VMState == ELuauFlowVMState::Running || VMState == ELuauFlowVMState::DebugPaused)
     {
         return false;
     }
 
     VMState = ELuauFlowVMState::Booting;
-    DeselectStepDriver();
-    ResetRuntime();
+    ReleaseRuntime();
+    if (bDeinitializing)
+    {
+        return false;
+    }
     ActionCatalog.Reset();
     ActionCatalogHash = 0;
     VfsRoots.Reset();
@@ -656,6 +806,13 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
         lf::gen::CoreDeterminism::RegisterSchema(Schemas);
     }
 
+    VirtualDispatcher = MakeUnique<FVirtualDispatcher>(*this);
+    if (!Runtime->RegisterHostDispatcher(lf::HostType::Virtual, VirtualDispatcher.Get()))
+    {
+        return FailBoot(TEXT("Could not register the Virtual binding dispatcher"));
+    }
+    BeforeDestroyCallbacks.Add(ELuauFlowHostType::Virtual,
+        FOnLuauFlowBeforeDestroyEntity::CreateUObject(this, &ULuauFlowSubsystem::BeforeDestroyVirtual));
     FLuauFlowRuntimeBootContext BootContext(*this);
     OnConfigureRuntimeDelegate.Broadcast(BootContext);
     if (bDeinitializing)
@@ -687,6 +844,8 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     NativeConfig.BytecodeOnly = !BytecodeDirectory.IsEmpty();
     NativeConfig.EnableDebugger = WITH_EDITOR && !NativeConfig.BytecodeOnly;
     NativeConfig.DeterministicExecution = IsDeterministicExecution();
+    NativeConfig.EnableNumericEval = WorldConfig.bEnableNumericFormulaEval && GetWorld()->GetNetMode() != NM_Client;
+    NativeConfig.NumericFormulaSafepointBudget = WorldConfig.NumericFormulaSafepointBudget;
     NativeConfig.EnableCoreDeterministicSim = GetCompletionAuthority() == ELuauFlowCompletionAuthority::CoreDeterministicSim;
     NativeConfig.MatchSeed = WorldConfig.MatchSeed;
     NativeConfig.MaxDeterministicInstructions = WorldConfig.MaxDeterministicInstructions;
@@ -1076,6 +1235,7 @@ bool ULuauFlowSubsystem::FinishStep(lf::StepStatus Status)
         }
     }
     RefreshVMState();
+    FlushPendingBindingStops();
     OnAfterStepDelegate.Broadcast();
     if (bPendingShutdown)
     {
@@ -1107,6 +1267,7 @@ void ULuauFlowSubsystem::RefreshVMState()
         {
             DefaultStepDriver->SetTickFunctionEnable(false);
         }
+        NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason::Faulted);
         break;
     default:
         break;
@@ -1191,8 +1352,55 @@ bool ULuauFlowSubsystem::DestroyEntity(FLuauFlowHandle Handle, uint8 Reason)
         }
     }
     const bool bDestroyed = Runtime->DestroyEntity(NativeHandle, Reason);
+    if (bDestroyed)
+    {
+        TObjectPtr<ULuauFlowScriptBinding> Binding;
+        if (ScriptBindings.RemoveAndCopyValue(Handle.Raw, Binding))
+        {
+            PendingBindingStops.Remove(Handle.Raw);
+            Binding->ClearIdentity();
+        }
+    }
     RefreshVMState();
     return bDestroyed;
+}
+
+ULuauFlowScriptBinding* ULuauFlowSubsystem::FindScriptBinding(FLuauFlowHandle Handle) const
+{
+    check(IsInGameThread());
+    const auto* Binding = ScriptBindings.Find(Handle.Raw);
+    return VMState == ELuauFlowVMState::Running && Binding && (*Binding)->IsActive() ? Binding->Get() : nullptr;
+}
+
+bool ULuauFlowSubsystem::BeforeDestroyVirtual(FLuauFlowHandle Handle)
+{
+    if (const auto* Binding = ScriptBindings.Find(Handle.Raw))
+    {
+        if ((*Binding)->bStopping)
+        {
+            return false;
+        }
+        (*Binding)->Revoke();
+        return true;
+    }
+    const auto Callback = UserBeforeDestroyVirtual;
+    return !Callback || !Callback->IsBound() || Callback->Execute(Handle);
+}
+
+void ULuauFlowSubsystem::FlushPendingBindingStops()
+{
+    if (VMState != ELuauFlowVMState::Running || PendingBindingStops.IsEmpty())
+    {
+        return;
+    }
+    const auto Pending = MoveTemp(PendingBindingStops);
+    for (const uint64 Raw : Pending)
+    {
+        if (const auto* Binding = ScriptBindings.Find(Raw))
+        {
+            DestroyEntity(FLuauFlowHandle{Raw}, (*Binding)->StopReason);
+        }
+    }
 }
 
 bool ULuauFlowSubsystem::Rebind(FLuauFlowHandle Handle, ELuauFlowHostType NewHost, uint64 NewUserData,
@@ -1204,7 +1412,8 @@ bool ULuauFlowSubsystem::Rebind(FLuauFlowHandle Handle, ELuauFlowHostType NewHos
     OutNewEpoch = 0;
     OutNewTicket = {};
     bOutIssuedNewTicket = false;
-    if (VMState != ELuauFlowVMState::Running || DestroyingEntities.Contains(Handle.GetEntityId()))
+    if (VMState != ELuauFlowVMState::Running || DestroyingEntities.Contains(Handle.GetEntityId()) ||
+        ScriptBindings.Contains(Handle.Raw))
     {
         return false;
     }

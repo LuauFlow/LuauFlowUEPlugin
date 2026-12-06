@@ -11,6 +11,7 @@
 #include "LuauFlowComponent.h"
 #include "LuauFlowDispatcher.h"
 #include "LuauFlowGASBridge.h"
+#include "LuauFlowGameplayEffectExecutionCalculation.h"
 #include "LuauFlowSubsystem.h"
 #include "LuauFlowUEConvert.h"
 #include "Math/UnrealMathUtility.h"
@@ -108,6 +109,14 @@ public:
             return false;
         }
 
+        if (Target.GetHostType() == ELuauFlowHostType::Virtual)
+        {
+            const ULuauFlowScriptBinding* Binding = GAS.Flow->FindScriptBinding(Target);
+            const auto Executor = Binding ? Binding->GetExecutor() : nullptr;
+            return Executor && Executor->SupportsIntent(Message.MessageId) &&
+                Executor->ExecuteIntent(Target, Message, Ticket);
+        }
+
         ULuauFlowGASBridge* Bridge = GAS.FindBridge(Target);
         if (Bridge)
         {
@@ -134,6 +143,15 @@ public:
                         return Bridge->ApplyEffect(Payload->EffectName, Payload->Level);
                     }
                     break;
+                case ActorGAS::Id::ApplyEffectToTarget:
+                {
+                    ActorGAS::ApplyEffectToTargetView Effect;
+                    ActorGAS::ApplyEffectToTargetPrefixEffectTargetChoice Choice;
+                    lf::Handle Entity;
+                    return Ticket && ActorGAS::ApplyEffectToTargetView::TryOpen({Message.Payload, Message.PayloadSize}, Effect) &&
+                        Effect.TryGetEffectTarget(Choice) && Choice.TryGetEntity(Entity) &&
+                        Bridge->ApplyEffectToTarget(Effect, GAS.ResolveEffectTarget(Entity), *Ticket);
+                }
                 }
             }
         }
@@ -163,6 +181,8 @@ void ULuauFlowGASSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Actors = Collection.InitializeDependency<ULuauFlowActorSubsystem>();
     Dispatcher = MakeUnique<FLuauFlowGASDispatcher>(*this);
     ConfigureDelegate = Flow->OnConfigureRuntimeDelegate.AddUObject(this, &ULuauFlowGASSubsystem::ConfigureRuntime);
+    RuntimeResetDelegate = Flow->OnRuntimeResetDelegate.AddUObject(this, &ULuauFlowGASSubsystem::InvalidateExecutionFormulas);
+    RuntimeUnavailableDelegate = Flow->OnRuntimeUnavailableDelegate.AddUObject(this, &ULuauFlowGASSubsystem::OnRuntimeUnavailable);
     OutboundDelegate = Flow->OnOutboundReadyDelegate.AddUObject(this, &ULuauFlowGASSubsystem::OnOutboundReady);
     CancelDelegate = Actors->OnCancelActionDelegate.AddUObject(this, &ULuauFlowGASSubsystem::OnCancelAction);
     PostGarbageCollectDelegate = FCoreUObjectDelegates::GetPostGarbageCollect()
@@ -172,10 +192,14 @@ void ULuauFlowGASSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void ULuauFlowGASSubsystem::Deinitialize()
 {
     Flow->OnConfigureRuntimeDelegate.Remove(ConfigureDelegate);
+    Flow->OnRuntimeResetDelegate.Remove(RuntimeResetDelegate);
+    Flow->OnRuntimeUnavailableDelegate.Remove(RuntimeUnavailableDelegate);
     Flow->OnOutboundReadyDelegate.Remove(OutboundDelegate);
     Actors->OnCancelActionDelegate.Remove(CancelDelegate);
     FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollectDelegate);
     ClearBridges();
+    InvalidateExecutionFormulas();
+    ExecutionCalculations.Reset();
     Actors = nullptr;
     Flow = nullptr;
     Super::Deinitialize();
@@ -185,6 +209,61 @@ void ULuauFlowGASSubsystem::SetEnabledForWorld(bool bEnabled)
 {
     check(IsInGameThread());
     bEnableForWorld = bEnabled;
+}
+
+bool ULuauFlowGASSubsystem::RegisterExecutionCalculation(
+    TSubclassOf<ULuauFlowGameplayEffectExecutionCalculation> Calculation)
+{
+    if (!IsInGameThread() || !Flow || !Calculation || Calculation->HasAnyClassFlags(CLASS_Abstract) ||
+        Flow->GetVMState() != ELuauFlowVMState::Uninitialized)
+    {
+        return false;
+    }
+    ExecutionCalculations.AddUnique(Calculation);
+    return true;
+}
+
+void ULuauFlowGASSubsystem::InvalidateExecutionFormulas()
+{
+    ExecutionFormulas.Reset();
+}
+
+void ULuauFlowGASSubsystem::OnRuntimeUnavailable(uint64, ELuauFlowRuntimeUnavailableReason)
+{
+    InvalidateExecutionFormulas();
+}
+
+lf::NumericFormulaHandle ULuauFlowGASSubsystem::FindExecutionFormula(
+    const ULuauFlowGameplayEffectExecutionCalculation& Calculation, uint32 Arity) const
+{
+    const FExecutionFormula* Formula = ExecutionFormulas.Find(TObjectKey<UClass>(Calculation.GetClass()));
+    return Formula && Flow && Formula->Handle.RuntimeId == Flow->GetRuntimeId() &&
+        Formula->Path.Equals(Calculation.FormulaModulePath, ESearchCase::CaseSensitive) &&
+        Formula->Arity == Arity && Formula->Budget == Calculation.SafepointBudgetOverride
+        ? Formula->Handle : lf::NumericFormulaHandle{};
+}
+
+void ULuauFlowGASSubsystem::ConfigureExecutionFormulas(FLuauFlowRuntimeBootContext& Context)
+{
+    for (const auto Class : ExecutionCalculations)
+    {
+        const auto* Calculation = Class.GetDefaultObject();
+        uint32 Arity = 0;
+        lf::NumericFormulaHandle Handle;
+        const lf::NumericEvalStatus Status = Calculation->GetFormulaArity(Arity)
+            ? Context.RegisterNumericFormula(Calculation->FormulaModulePath, Arity, Handle, Calculation->SafepointBudgetOverride)
+            : lf::NumericEvalStatus::InvalidArgument;
+        if (Status == lf::NumericEvalStatus::Ok)
+        {
+            ExecutionFormulas.Add(TObjectKey<UClass>(Calculation->GetClass()),
+                {Handle, Calculation->FormulaModulePath, Arity, Calculation->SafepointBudgetOverride});
+        }
+        else
+        {
+            UE_LOG(LogTemp, Error, TEXT("LuauFlowActorGAS could not register numeric formula '%s' for %s (status %d)"),
+                *Calculation->FormulaModulePath, *GetNameSafe(Calculation), static_cast<int32>(Status));
+        }
+    }
 }
 
 void ULuauFlowGASSubsystem::ClearBridges()
@@ -210,8 +289,12 @@ void ULuauFlowGASSubsystem::ClearBridges()
 void ULuauFlowGASSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& Context)
 {
     ClearBridges();
+    InvalidateExecutionFormulas();
     const FLuauFlowWorldConfig& Config = Context.GetWorldConfig();
-    if (!bEnableForWorld && Config.EntryModule != TEXT("@luauflow-actor-gas/boot"))
+    const bool bEnableIntents = bEnableForWorld || Config.EntryModule == TEXT("@luauflow-actor-gas/boot");
+    const bool bEnableFormulas = Config.bEnableNumericFormulaEval && GetWorld()->GetNetMode() != NM_Client &&
+        !ExecutionCalculations.IsEmpty();
+    if (!bEnableIntents && !bEnableFormulas)
     {
         return;
     }
@@ -222,7 +305,11 @@ void ULuauFlowGASSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& Contex
         UE_LOG(LogTemp, Error, TEXT("LuauFlowActorGAS script root registration failed"));
         return;
     }
-    if (Config.bDeterministicExecution.GetValue() ||
+    if (bEnableFormulas)
+    {
+        ConfigureExecutionFormulas(Context);
+    }
+    if (!bEnableIntents || Config.bDeterministicExecution.GetValue() ||
         Config.CompletionAuthority.GetValue() != ELuauFlowCompletionAuthority::HostExecutor)
     {
         return;
@@ -290,7 +377,7 @@ void ULuauFlowGASSubsystem::UnregisterBridge(ULuauFlowGASBridge& Bridge)
     Bridge.BoundEpoch = 0;
     Bridge.FlowComponent.Reset();
     Bridge.GAS.Reset();
-    Bridge.DetachASC(*this);
+    Bridge.DetachASC(this);
 }
 
 FLuauFlowHandle ULuauFlowGASSubsystem::GetLiveHandle(const ULuauFlowGASBridge& Bridge) const
@@ -351,7 +438,7 @@ void ULuauFlowGASSubsystem::SynchronizeBinding(ULuauFlowGASBridge& Bridge)
         }
         Bridge.BoundHandle = {};
         Bridge.BoundEpoch = 0;
-        Bridge.DetachASC(*this);
+        Bridge.DetachASC(this);
         if (Bridge.GAS.Get() != this)
         {
             return;
@@ -452,17 +539,26 @@ void ULuauFlowGASSubsystem::PruneDetachedAbilities()
 
 void ULuauFlowGASSubsystem::SubmitCompletion(const FLuauFlowActionTicket& Ticket, bool bWasCancelled)
 {
+    SubmitCompletion(Ticket, bWasCancelled ? Core::ActionResult::Cancelled : Core::ActionResult::Succeeded);
+}
+
+void ULuauFlowGASSubsystem::SubmitCompletion(const FLuauFlowActionTicket& Ticket, Core::ActionResult Result)
+{
     if (!bRegistered || !Flow || Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor)
     {
         return;
     }
-    const Core::ActionResult Result = bWasCancelled ? Core::ActionResult::Cancelled : Core::ActionResult::Succeeded;
     const ELuauFlowVMState State = Flow->GetVMState();
     if ((State == ELuauFlowVMState::Running || State == ELuauFlowVMState::DebugPaused) &&
         Flow->SubmitActionDone(Ticket, Result) == lf::BufferStatus::Busy)
     {
         PendingCompletions.Add({Ticket, Result});
     }
+}
+
+AActor* ULuauFlowGASSubsystem::ResolveEffectTarget(lf::Handle Handle) const
+{
+    return Actors ? Actors->ResolveActorByEntityId(Handle.GetEntityId()) : nullptr;
 }
 
 void ULuauFlowGASSubsystem::OnOutboundReady(const uint8*, uint32, uint32, uint32)

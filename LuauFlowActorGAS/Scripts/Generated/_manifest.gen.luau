@@ -6,8 +6,8 @@
 return table.freeze({
     ActorGAS = table.freeze({
         Path = "./ActorGAS.buffer.gen",
-        SchemaHashLo = 0x6854CC71,
-        SchemaHashHi = 0x019784C8,
+        SchemaHashLo = 0x01F8520E,
+        SchemaHashHi = 0x0E8D6E0E,
         Deterministic = false,
         Imports = table.freeze({ "Core" }),
     }),

@@ -7,12 +7,14 @@
 #include "GameplayAbilitySpecHandle.h"
 #include "LuauFlowTypes.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Templates/SubclassOf.h"
 #include "Templates/UniquePtr.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "luauflow/generated/Core.buffer.gen.hpp"
+#include "luauflow/numeric_formula.hpp"
 #include "LuauFlowGASSubsystem.generated.h"
 
 class FLuauFlowGASDispatcher;
@@ -22,8 +24,11 @@ class UAbilitySystemComponent;
 class ULuauFlowActorSubsystem;
 class ULuauFlowComponent;
 class ULuauFlowGASBridge;
+class ULuauFlowGameplayEffectExecutionCalculation;
 class ULuauFlowSubsystem;
+class UAbilityTask_RunLuauScript;
 struct FAbilityEndedData;
+enum class ELuauFlowRuntimeUnavailableReason : uint8;
 
 UCLASS()
 class LUAUFLOWACTORGAS_API ULuauFlowGASSubsystem : public UWorldSubsystem
@@ -40,22 +45,33 @@ public:
 
     // Set before boot when a project entry module loads the GAS boot script.
     void SetEnabledForWorld(bool bEnabled);
+    // Declare native or Blueprint execution classes before this World's LuauFlow Boot.
+    bool RegisterExecutionCalculation(TSubclassOf<ULuauFlowGameplayEffectExecutionCalculation> Calculation);
+    bool IsRunning() const;
 
 private:
     friend class FLuauFlowGASDispatcher;
     friend class FLuauFlowGASQueryProvider;
     friend class ULuauFlowGASBridge;
+    friend class ULuauFlowGameplayEffectExecutionCalculation;
+    friend class UAbilityTask_RunLuauScript;
 
     void ConfigureRuntime(FLuauFlowRuntimeBootContext& Context);
+    void ConfigureExecutionFormulas(FLuauFlowRuntimeBootContext& Context);
+    void InvalidateExecutionFormulas();
+    void OnRuntimeUnavailable(uint64 RuntimeId, ELuauFlowRuntimeUnavailableReason Reason);
+    lf::NumericFormulaHandle FindExecutionFormula(
+        const ULuauFlowGameplayEffectExecutionCalculation& Calculation, uint32 Arity) const;
     void OnOutboundReady(const uint8* Data, uint32 Size, uint32 Count, uint32 Frame);
     void OnCancelAction(FLuauFlowHandle Handle, uint32 Token);
     void SubmitCompletion(const FLuauFlowActionTicket& Ticket, bool bWasCancelled);
+    void SubmitCompletion(const FLuauFlowActionTicket& Ticket, lf::gen::Core::ActionResult Result);
+    AActor* ResolveEffectTarget(lf::Handle Handle) const;
     bool TrackDetachedAbility(UAbilitySystemComponent& Component, FGameplayAbilitySpecHandle SpecHandle,
         FObjectKey Instance, const FLuauFlowActionTicket& Ticket);
     void OnDetachedAbilityEnded(const FAbilityEndedData& Data, TObjectKey<UAbilitySystemComponent> ComponentKey);
     void PruneDetachedAbilities();
     void ClearBridges();
-    bool IsRunning() const;
     bool RegisterBridge(ULuauFlowComponent& Component, ULuauFlowGASBridge& Bridge);
     void UnregisterBridge(ULuauFlowGASBridge& Bridge);
     void SynchronizeBinding(ULuauFlowGASBridge& Bridge);
@@ -87,6 +103,18 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<ULuauFlowActorSubsystem> Actors;
 
+    UPROPERTY(Transient)
+    TArray<TSubclassOf<ULuauFlowGameplayEffectExecutionCalculation>> ExecutionCalculations;
+
+    struct FExecutionFormula
+    {
+        lf::NumericFormulaHandle Handle;
+        FString Path;
+        uint32 Arity;
+        uint32 Budget;
+    };
+    TMap<TObjectKey<UClass>, FExecutionFormula> ExecutionFormulas;
+
     TMap<TObjectKey<ULuauFlowComponent>, TWeakObjectPtr<ULuauFlowGASBridge>> Bridges;
     TMap<uint64, TWeakObjectPtr<ULuauFlowGASBridge>> BoundBridges;
     TArray<TWeakObjectPtr<ULuauFlowGASBridge>> BridgeSnapshot;
@@ -94,6 +122,8 @@ private:
     TMap<TObjectKey<UAbilitySystemComponent>, FDetachedAbilities> DetachedAbilitiesByASC;
     TUniquePtr<FLuauFlowGASDispatcher> Dispatcher;
     FDelegateHandle ConfigureDelegate;
+    FDelegateHandle RuntimeResetDelegate;
+    FDelegateHandle RuntimeUnavailableDelegate;
     FDelegateHandle OutboundDelegate;
     FDelegateHandle CancelDelegate;
     FDelegateHandle PostGarbageCollectDelegate;

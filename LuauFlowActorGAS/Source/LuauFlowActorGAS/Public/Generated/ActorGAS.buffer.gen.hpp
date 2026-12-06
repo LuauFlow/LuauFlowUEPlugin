@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include "luauflow/types.hpp"
@@ -13,15 +15,18 @@
 
 namespace lf::gen::ActorGAS
 {
-inline constexpr std::uint64_t SchemaHash = 0x019784C86854CC71ull;
+inline constexpr std::uint64_t SchemaHash = 0x0E8D6E0E01F8520Eull;
 
 namespace Id
 {
 inline constexpr std::uint16_t GameplayTagChanged = 0x1201;
 inline constexpr std::uint16_t GameplayEventReceived = 0x1202;
+inline constexpr std::uint16_t AbilityScriptStarted = 0x1203;
 inline constexpr std::uint16_t TryActivateAbility = 0x1280;
 inline constexpr std::uint16_t CancelAbility = 0x1281;
 inline constexpr std::uint16_t ApplyEffect = 0x1282;
+inline constexpr std::uint16_t AbilityScriptFinished = 0x1283;
+inline constexpr std::uint16_t ApplyEffectToTarget = 0x1284;
 }
 
 #pragma pack(push, 1)
@@ -33,6 +38,10 @@ struct GameplayTagChanged
     lf::NameId Tag;
     std::int32_t NewCount;
 };
+static_assert(std::is_trivially_copyable_v<GameplayTagChanged>);
+static_assert(sizeof(GameplayTagChanged) == 8);
+static_assert(offsetof(GameplayTagChanged, Tag) == 0);
+static_assert(offsetof(GameplayTagChanged, NewCount) == 4);
 
 struct GameplayEventReceived
 {
@@ -43,6 +52,31 @@ struct GameplayEventReceived
     lf::Handle Instigator;
     float Magnitude;
 };
+static_assert(std::is_trivially_copyable_v<GameplayEventReceived>);
+static_assert(sizeof(GameplayEventReceived) == 16);
+static_assert(offsetof(GameplayEventReceived, EventTag) == 0);
+static_assert(offsetof(GameplayEventReceived, Instigator) == 4);
+static_assert(offsetof(GameplayEventReceived, Magnitude) == 12);
+
+struct AbilityScriptStartedPrefix
+{
+    lf::Handle Instigator;
+    lf::Handle Avatar;
+    lf::Handle TargetEntity;
+    std::uint16_t TargetSlotCount;
+    lf::NameId ParamTag;
+    float AbilityLevel;
+    float Magnitude;
+};
+static_assert(std::is_trivially_copyable_v<AbilityScriptStartedPrefix>);
+static_assert(sizeof(AbilityScriptStartedPrefix) == 38);
+static_assert(offsetof(AbilityScriptStartedPrefix, Instigator) == 0);
+static_assert(offsetof(AbilityScriptStartedPrefix, Avatar) == 8);
+static_assert(offsetof(AbilityScriptStartedPrefix, TargetEntity) == 16);
+static_assert(offsetof(AbilityScriptStartedPrefix, TargetSlotCount) == 24);
+static_assert(offsetof(AbilityScriptStartedPrefix, ParamTag) == 26);
+static_assert(offsetof(AbilityScriptStartedPrefix, AbilityLevel) == 30);
+static_assert(offsetof(AbilityScriptStartedPrefix, Magnitude) == 34);
 
 struct TryActivateAbility
 {
@@ -52,6 +86,10 @@ struct TryActivateAbility
     std::uint32_t Token;
     lf::NameId AbilityTag;
 };
+static_assert(std::is_trivially_copyable_v<TryActivateAbility>);
+static_assert(sizeof(TryActivateAbility) == 8);
+static_assert(offsetof(TryActivateAbility, Token) == 0);
+static_assert(offsetof(TryActivateAbility, AbilityTag) == 4);
 
 struct CancelAbility
 {
@@ -60,6 +98,9 @@ struct CancelAbility
     static constexpr std::uint16_t WireSize = 4;
     lf::NameId AbilityTag;
 };
+static_assert(std::is_trivially_copyable_v<CancelAbility>);
+static_assert(sizeof(CancelAbility) == 4);
+static_assert(offsetof(CancelAbility, AbilityTag) == 0);
 
 struct ApplyEffect
 {
@@ -69,41 +110,418 @@ struct ApplyEffect
     lf::NameId EffectName;
     float Level;
 };
-
-#pragma pack(pop)
-
-static_assert(std::is_trivially_copyable_v<GameplayTagChanged>);
-static_assert(sizeof(GameplayTagChanged) == GameplayTagChanged::WireSize);
-static_assert(offsetof(GameplayTagChanged, Tag) == 0);
-static_assert(offsetof(GameplayTagChanged, NewCount) == 4);
-
-static_assert(std::is_trivially_copyable_v<GameplayEventReceived>);
-static_assert(sizeof(GameplayEventReceived) == GameplayEventReceived::WireSize);
-static_assert(offsetof(GameplayEventReceived, EventTag) == 0);
-static_assert(offsetof(GameplayEventReceived, Instigator) == 4);
-static_assert(offsetof(GameplayEventReceived, Magnitude) == 12);
-
-static_assert(std::is_trivially_copyable_v<TryActivateAbility>);
-static_assert(sizeof(TryActivateAbility) == TryActivateAbility::WireSize);
-static_assert(offsetof(TryActivateAbility, Token) == 0);
-static_assert(offsetof(TryActivateAbility, AbilityTag) == 4);
-
-static_assert(std::is_trivially_copyable_v<CancelAbility>);
-static_assert(sizeof(CancelAbility) == CancelAbility::WireSize);
-static_assert(offsetof(CancelAbility, AbilityTag) == 0);
-
 static_assert(std::is_trivially_copyable_v<ApplyEffect>);
-static_assert(sizeof(ApplyEffect) == ApplyEffect::WireSize);
+static_assert(sizeof(ApplyEffect) == 8);
 static_assert(offsetof(ApplyEffect, EffectName) == 0);
 static_assert(offsetof(ApplyEffect, Level) == 4);
 
+struct AbilityScriptFinished
+{
+    static constexpr std::uint16_t MessageId = Id::AbilityScriptFinished;
+    static constexpr lf::BufferDir Dir = lf::BufferDir::Outbound;
+    static constexpr std::uint16_t WireSize = 9;
+    ::lf::gen::Core::ActionResult Result;
+    lf::NameId ReasonTag;
+    std::int32_t OutcomeCode;
+};
+static_assert(std::is_trivially_copyable_v<AbilityScriptFinished>);
+static_assert(sizeof(AbilityScriptFinished) == 9);
+static_assert(offsetof(AbilityScriptFinished, Result) == 0);
+static_assert(offsetof(AbilityScriptFinished, ReasonTag) == 1);
+static_assert(offsetof(AbilityScriptFinished, OutcomeCode) == 5);
+
+struct ApplyEffectToTargetPrefixEffectTargetChoice
+{
+    enum class Tag : std::uint8_t
+    {
+        Entity = 1,
+        Slot = 2,
+    };
+
+    Tag GetTag() const noexcept { return static_cast<Tag>(m_Tag); }
+    static ApplyEffectToTargetPrefixEffectTargetChoice MakeEntity(const lf::Handle& value) noexcept
+    {
+        ApplyEffectToTargetPrefixEffectTargetChoice result{};
+        result.m_Tag = 1;
+        std::memcpy(result.m_Value, &value, 8);
+        return result;
+    }
+    bool TryGetEntity(lf::Handle& value) const noexcept
+    {
+        if (GetTag() != Tag::Entity) return false;
+        std::memcpy(&value, m_Value, 8);
+        return true;
+    }
+    static ApplyEffectToTargetPrefixEffectTargetChoice MakeSlot(const std::uint16_t& value) noexcept
+    {
+        ApplyEffectToTargetPrefixEffectTargetChoice result{};
+        result.m_Tag = 2;
+        std::memcpy(result.m_Value, &value, 2);
+        return result;
+    }
+    bool TryGetSlot(std::uint16_t& value) const noexcept
+    {
+        if (GetTag() != Tag::Slot) return false;
+        std::memcpy(&value, m_Value, 2);
+        return true;
+    }
+private:
+    std::uint8_t m_Tag = 0;
+    std::uint8_t m_Value[8]{};
+};
+static_assert(sizeof(ApplyEffectToTargetPrefixEffectTargetChoice) == 9);
+
+struct ApplyEffectToTargetPrefix
+{
+    std::uint32_t Token;
+    lf::NameId EffectName;
+    float Level;
+    ApplyEffectToTargetPrefixEffectTargetChoice EffectTarget;
+};
+static_assert(std::is_trivially_copyable_v<ApplyEffectToTargetPrefix>);
+static_assert(sizeof(ApplyEffectToTargetPrefix) == 21);
+static_assert(offsetof(ApplyEffectToTargetPrefix, Token) == 0);
+static_assert(offsetof(ApplyEffectToTargetPrefix, EffectName) == 4);
+static_assert(offsetof(ApplyEffectToTargetPrefix, Level) == 8);
+static_assert(offsetof(ApplyEffectToTargetPrefix, EffectTarget) == 12);
+
+#pragma pack(pop)
+
+inline bool ValidateAbilityScriptStartedPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size < 40 || size > 552) return false;
+    std::size_t cursor = 38;
+    {
+        if (size - cursor < 2) return false;
+        const auto count = lf::WireLoad<std::uint16_t>(payload + cursor);
+        cursor += 2;
+        if (count > 64 || count > (size - cursor) / 8) return false;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto entry = cursor + i * 8;
+            if (i != 0 && !(lf::WireLoad<lf::NameId>(payload + entry - 8) <
+                lf::WireLoad<lf::NameId>(payload + entry))) return false;
+        }
+        cursor += std::size_t{count} * 8;
+    }
+    return cursor == size;
+}
+
+class AbilityScriptStartedView
+{
+public:
+    static constexpr std::uint16_t MessageId = Id::AbilityScriptStarted;
+    static constexpr lf::BufferDir Dir = lf::BufferDir::Inbound;
+    static constexpr std::uint16_t PrefixSize = 38;
+    static constexpr std::uint16_t MinWireSize = 40;
+    static constexpr std::uint16_t MaxWireSize = 552;
+    static bool TryOpen(std::span<const std::uint8_t> payload, AbilityScriptStartedView& view) noexcept
+    {
+        view = {};
+        if (payload.size() > MaxWireSize || !ValidateAbilityScriptStartedPayload(payload.data(),
+            static_cast<std::uint16_t>(payload.size()))) return false;
+        view.m_Payload = payload.data();
+        std::size_t cursor = PrefixSize;
+        view.m_CustomScalarsCount = lf::WireLoad<std::uint16_t>(payload.data() + cursor);
+        view.m_CustomScalarsOffset = cursor + 2;
+        cursor += 2 + std::size_t{view.m_CustomScalarsCount} * 8;
+        (void)cursor;
+        return true;
+    }
+    bool TryGetInstigator(lf::Handle& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 0, 8);
+        return true;
+    }
+    bool TryGetAvatar(lf::Handle& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 8, 8);
+        return true;
+    }
+    bool TryGetTargetEntity(lf::Handle& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 16, 8);
+        return true;
+    }
+    bool TryGetTargetSlotCount(std::uint16_t& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 24, 2);
+        return true;
+    }
+    bool TryGetParamTag(lf::NameId& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 26, 4);
+        return true;
+    }
+    bool TryGetAbilityLevel(float& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 30, 4);
+        return true;
+    }
+    bool TryGetMagnitude(float& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 34, 4);
+        return true;
+    }
+    std::uint16_t CustomScalarsCount() const noexcept { return m_CustomScalarsCount; }
+    bool TryGetCustomScalars(std::size_t index, lf::NameId& key, float& value) const noexcept
+    {
+        if (index >= m_CustomScalarsCount) return false;
+        const auto* entry = m_Payload + m_CustomScalarsOffset + index * 8;
+        key = lf::WireLoad<lf::NameId>(entry);
+        std::memcpy(&value, entry + 4, 4);
+        return true;
+    }
+    bool TryFindCustomScalars(lf::NameId key, float& value) const noexcept
+    {
+        std::size_t first = 0, last = CustomScalarsCount();
+        while (first < last)
+        {
+            const auto middle = first + (last - first) / 2;
+            const auto candidate = lf::WireLoad<lf::NameId>(m_Payload + m_CustomScalarsOffset + middle * 8);
+            if (candidate < key) first = middle + 1;
+            else if (key < candidate) last = middle;
+            else { lf::NameId found; return TryGetCustomScalars(middle, found, value); }
+        }
+        return false;
+    }
+    static bool TryMeasure(const AbilityScriptStartedPrefix& fixed, std::span<const lf::NameId> keysCustomScalars, std::span<const float> valuesCustomScalars, std::uint16_t& size) noexcept
+    {
+        size = 0;
+        (void)fixed;
+        std::size_t bytes = MinWireSize;
+        if (valuesCustomScalars.size() > 64) return false;
+        if (keysCustomScalars.size() != valuesCustomScalars.size()) return false;
+        for (std::size_t i = 1; i < keysCustomScalars.size(); ++i)
+            if (!(keysCustomScalars[i - 1] < keysCustomScalars[i])) return false;
+        bytes += valuesCustomScalars.size() * 8;
+        size = static_cast<std::uint16_t>(bytes);
+        return true;
+    }
+    static bool TryWrite(std::span<std::uint8_t> dst, const AbilityScriptStartedPrefix& fixed, std::span<const lf::NameId> keysCustomScalars, std::span<const float> valuesCustomScalars, std::uint16_t& size) noexcept
+    {
+        if (!TryMeasure(fixed, keysCustomScalars, valuesCustomScalars, size) || dst.size() < size)
+        {
+            size = 0;
+            return false;
+        }
+        std::memcpy(dst.data(), &fixed, PrefixSize);
+        auto* cursor = dst.data() + PrefixSize;
+        {
+            const auto count = static_cast<std::uint16_t>(valuesCustomScalars.size());
+            std::memcpy(cursor, &count, sizeof(count));
+            cursor += sizeof(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                std::memcpy(cursor, &keysCustomScalars[i], 4);
+                cursor += 4;
+                std::memcpy(cursor, &valuesCustomScalars[i], 4);
+                cursor += 4;
+            }
+        }
+        return true;
+    }
+
+private:
+    const std::uint8_t* m_Payload = nullptr;
+    std::size_t m_CustomScalarsOffset = 0;
+    std::uint16_t m_CustomScalarsCount = 0;
+};
+
+inline bool ValidateApplyEffectToTargetPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size < 23 || size > 535) return false;
+    switch (payload[12])
+    {
+    case 1:
+        if (lf::WireLoad<lf::Handle>(payload + (12 + 1)).GetEntityId() == 0) return false;
+        break;
+    case 2:
+        if (!lf::WireZero(payload + (12 + 3), 6)) return false;
+        break;
+    default: return false;
+    }
+    std::size_t cursor = 21;
+    {
+        if (size - cursor < 2) return false;
+        const auto count = lf::WireLoad<std::uint16_t>(payload + cursor);
+        cursor += 2;
+        if (count > 64 || count > (size - cursor) / 8) return false;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto entry = cursor + i * 8;
+            if (i != 0 && !(lf::WireLoad<lf::NameId>(payload + entry - 8) <
+                lf::WireLoad<lf::NameId>(payload + entry))) return false;
+        }
+        cursor += std::size_t{count} * 8;
+    }
+    return cursor == size;
+}
+
+inline bool VisitApplyEffectToTargetHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size < 23 || size > 535 || !visitor) return false;
+    switch (payload[12])
+    {
+    case 1:
+        if (!visitor(static_cast<std::uint16_t>((12 + 1)), lf::WireLoad<lf::Handle>(payload + (12 + 1)), true, context)) return false;
+        break;
+    case 2:
+        if (!lf::WireZero(payload + (12 + 3), 6)) return false;
+        break;
+    default: return false;
+    }
+    std::size_t cursor = 21;
+    {
+        if (size - cursor < 2) return false;
+        const auto count = lf::WireLoad<std::uint16_t>(payload + cursor);
+        cursor += 2;
+        if (count > 64 || count > (size - cursor) / 8) return false;
+        cursor += std::size_t{count} * 8;
+    }
+    return cursor == size;
+}
+
+class ApplyEffectToTargetView
+{
+public:
+    static constexpr std::uint16_t MessageId = Id::ApplyEffectToTarget;
+    static constexpr lf::BufferDir Dir = lf::BufferDir::Outbound;
+    static constexpr std::uint16_t PrefixSize = 21;
+    static constexpr std::uint16_t MinWireSize = 23;
+    static constexpr std::uint16_t MaxWireSize = 535;
+    static bool TryOpen(std::span<const std::uint8_t> payload, ApplyEffectToTargetView& view) noexcept
+    {
+        view = {};
+        if (payload.size() > MaxWireSize || !ValidateApplyEffectToTargetPayload(payload.data(),
+            static_cast<std::uint16_t>(payload.size()))) return false;
+        view.m_Payload = payload.data();
+        std::size_t cursor = PrefixSize;
+        view.m_SetByCallerCount = lf::WireLoad<std::uint16_t>(payload.data() + cursor);
+        view.m_SetByCallerOffset = cursor + 2;
+        cursor += 2 + std::size_t{view.m_SetByCallerCount} * 8;
+        (void)cursor;
+        return true;
+    }
+    bool TryGetToken(std::uint32_t& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 0, 4);
+        return true;
+    }
+    bool TryGetEffectName(lf::NameId& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 4, 4);
+        return true;
+    }
+    bool TryGetLevel(float& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 8, 4);
+        return true;
+    }
+    bool TryGetEffectTarget(ApplyEffectToTargetPrefixEffectTargetChoice& value) const noexcept
+    {
+        if (!m_Payload) return false;
+        std::memcpy(&value, m_Payload + 12, 9);
+        return true;
+    }
+    std::uint16_t SetByCallerCount() const noexcept { return m_SetByCallerCount; }
+    bool TryGetSetByCaller(std::size_t index, lf::NameId& key, float& value) const noexcept
+    {
+        if (index >= m_SetByCallerCount) return false;
+        const auto* entry = m_Payload + m_SetByCallerOffset + index * 8;
+        key = lf::WireLoad<lf::NameId>(entry);
+        std::memcpy(&value, entry + 4, 4);
+        return true;
+    }
+    bool TryFindSetByCaller(lf::NameId key, float& value) const noexcept
+    {
+        std::size_t first = 0, last = SetByCallerCount();
+        while (first < last)
+        {
+            const auto middle = first + (last - first) / 2;
+            const auto candidate = lf::WireLoad<lf::NameId>(m_Payload + m_SetByCallerOffset + middle * 8);
+            if (candidate < key) first = middle + 1;
+            else if (key < candidate) last = middle;
+            else { lf::NameId found; return TryGetSetByCaller(middle, found, value); }
+        }
+        return false;
+    }
+    static bool TryMeasure(const ApplyEffectToTargetPrefix& fixed, std::span<const lf::NameId> keysSetByCaller, std::span<const float> valuesSetByCaller, std::uint16_t& size) noexcept
+    {
+        size = 0;
+        {
+            const auto* payload = reinterpret_cast<const std::uint8_t*>(&fixed);
+            switch (payload[12])
+            {
+            case 1:
+                if (lf::WireLoad<lf::Handle>(payload + (12 + 1)).GetEntityId() == 0) return false;
+                break;
+            case 2:
+                if (!lf::WireZero(payload + (12 + 3), 6)) return false;
+                break;
+            default: return false;
+            }
+        }
+        std::size_t bytes = MinWireSize;
+        if (valuesSetByCaller.size() > 64) return false;
+        if (keysSetByCaller.size() != valuesSetByCaller.size()) return false;
+        for (std::size_t i = 1; i < keysSetByCaller.size(); ++i)
+            if (!(keysSetByCaller[i - 1] < keysSetByCaller[i])) return false;
+        bytes += valuesSetByCaller.size() * 8;
+        size = static_cast<std::uint16_t>(bytes);
+        return true;
+    }
+    static bool TryWrite(std::span<std::uint8_t> dst, const ApplyEffectToTargetPrefix& fixed, std::span<const lf::NameId> keysSetByCaller, std::span<const float> valuesSetByCaller, std::uint16_t& size) noexcept
+    {
+        if (!TryMeasure(fixed, keysSetByCaller, valuesSetByCaller, size) || dst.size() < size)
+        {
+            size = 0;
+            return false;
+        }
+        std::memcpy(dst.data(), &fixed, PrefixSize);
+        auto* cursor = dst.data() + PrefixSize;
+        {
+            const auto count = static_cast<std::uint16_t>(valuesSetByCaller.size());
+            std::memcpy(cursor, &count, sizeof(count));
+            cursor += sizeof(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                std::memcpy(cursor, &keysSetByCaller[i], 4);
+                cursor += 4;
+                std::memcpy(cursor, &valuesSetByCaller[i], 4);
+                cursor += 4;
+            }
+        }
+        return true;
+    }
+
+private:
+    const std::uint8_t* m_Payload = nullptr;
+    std::size_t m_SetByCallerOffset = 0;
+    std::uint16_t m_SetByCallerCount = 0;
+};
+
+
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
-inline constexpr std::array<lf::MessageMeta, 5> Messages{{
-    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, GameplayTagChanged::WireSize, false, 0, lf::DispatchMode::None},
-    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, GameplayEventReceived::WireSize, false, 0, lf::DispatchMode::None},
-    {TryActivateAbility::MessageId, TryActivateAbility::Dir, TryActivateAbility::WireSize, true, 0, lf::DispatchMode::Range},
-    {CancelAbility::MessageId, CancelAbility::Dir, CancelAbility::WireSize, false, 0, lf::DispatchMode::Range},
-    {ApplyEffect::MessageId, ApplyEffect::Dir, ApplyEffect::WireSize, false, 0, lf::DispatchMode::Range},
+inline constexpr std::array<lf::MessageMeta, 8> Messages{{
+    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, 8, 8, 8, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {AbilityScriptStartedView::MessageId, AbilityScriptStartedView::Dir, 38, 40, 552, false, 0, lf::DispatchMode::None, ValidateAbilityScriptStartedPayload, nullptr, false},
+    {TryActivateAbility::MessageId, TryActivateAbility::Dir, 8, 8, 8, true, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
+    {CancelAbility::MessageId, CancelAbility::Dir, 4, 4, 4, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
+    {ApplyEffect::MessageId, ApplyEffect::Dir, 8, 8, 8, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
+    {AbilityScriptFinished::MessageId, AbilityScriptFinished::Dir, 9, 9, 9, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
+    {ApplyEffectToTargetView::MessageId, ApplyEffectToTargetView::Dir, 21, 23, 535, true, 0, lf::DispatchMode::Range, ValidateApplyEffectToTargetPayload, VisitApplyEffectToTargetHandles, true},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

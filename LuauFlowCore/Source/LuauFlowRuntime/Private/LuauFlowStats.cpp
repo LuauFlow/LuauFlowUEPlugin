@@ -9,6 +9,7 @@ LLM_DEFINE_TAG(LuauFlow);
 
 DEFINE_STAT(STAT_LuauFlow_Step);
 DEFINE_STAT(STAT_LuauFlow_Dispatch);
+DEFINE_STAT(STAT_LuauFlow_NumericEval);
 DEFINE_STAT(STAT_LuauFlow_GC);
 
 namespace

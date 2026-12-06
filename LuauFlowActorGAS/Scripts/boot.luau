@@ -8,6 +8,7 @@ local Schema = require("@luauflow/schema")
 local bindings = Host.bindings
 if bindings and table.find(bindings.enabledModules, Protocol.Module) then
     Schema.register(Protocol)
+    require("@luauflow-actor-gas/gas").registerAbilityScriptFallback()
 end
 
 return require("@luauflow/boot")
