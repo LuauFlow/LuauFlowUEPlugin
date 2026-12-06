@@ -1,0 +1,226 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#pragma once
+
+#include "Containers/Deque.h"
+#include "LuauFlowDispatcher.h"
+#include "LuauFlowPresentationTypes.h"
+#include "LuauFlowStepDriver.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "luauflow/runtime.hpp"
+#include "LuauFlowDebuggerTypes.h"
+#include "LuauFlowSubsystem.generated.h"
+
+class FLuauFlowStepTickFunction;
+class ULuauFlowSubsystem;
+struct FTickFunction;
+
+// Runs on the game thread before the native handle is destroyed. Return false to reject destruction.
+DECLARE_DELEGATE_RetVal_OneParam(bool, FOnLuauFlowBeforeDestroyEntity, FLuauFlowHandle);
+
+// Borrowed only for the duration of the boot configuration callback.
+class LUAUFLOWRUNTIME_API FLuauFlowRuntimeBootContext final
+{
+public:
+    FLuauFlowRuntimeBootContext(const FLuauFlowRuntimeBootContext&) = delete;
+    FLuauFlowRuntimeBootContext& operator=(const FLuauFlowRuntimeBootContext&) = delete;
+
+    lf::SchemaStatus RegisterSchema(std::string_view Name, uint64 Hash, std::span<const std::string_view> Imports,
+        bool bDeterministic, std::span<const lf::MessageMeta> Messages, std::span<const lf::FlagExtension> FlagExtensions);
+    bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
+    bool RegisterHostDispatcher(lf::HostType HostType, lf::IBufferDispatcher* Dispatcher);
+    bool RegisterBeforeDestroyEntity(ELuauFlowHostType HostType, FOnLuauFlowBeforeDestroyEntity Callback);
+    bool RegisterRangeDispatcher(uint16 FirstId, uint16 LastId, lf::IBufferDispatcher* Dispatcher);
+    bool RegisterQueryProvider(ILuauFlowQueryProvider* Provider);
+    bool SetDeterministicSourceValidator(lf::DeterministicScriptValidatorFn Validator, void* UserData);
+    const FLuauFlowWorldConfig& GetWorldConfig() const;
+
+private:
+    friend class ULuauFlowSubsystem;
+    explicit FLuauFlowRuntimeBootContext(ULuauFlowSubsystem& InSubsystem) : Subsystem(InSubsystem) {}
+
+    ULuauFlowSubsystem& Subsystem;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowConfigureRuntime, FLuauFlowRuntimeBootContext&);
+DECLARE_MULTICAST_DELEGATE(FOnLuauFlowRuntimeLifecycle);
+DECLARE_MULTICAST_DELEGATE(FOnLuauFlowStepBoundary);
+// Data is a borrowed, validated Outbound frame. It is reset after the delegate returns.
+DECLARE_MULTICAST_DELEGATE_FourParams(FOnLuauFlowOutboundReady, const uint8*, uint32, uint32, uint32);
+
+struct FLuauFlowHotReloadResult
+{
+    lf::HotReloadStatus Status = lf::HotReloadStatus::InvalidState;
+    TArray<FString> ReloadedModules;
+    int32 MigratedEntities = 0;
+    double ElapsedMs = 0;
+    TArray<FString> Diagnostics;
+};
+
+struct FLuauFlowEntityDebugSnapshot
+{
+    uint64 EntityId = 0;
+    lf::NameId ActivePath = 0;
+    uint32 ActionToken = 0;
+    uint16 HostEpoch = 0;
+    bool bFaulted = false;
+    FString Error;
+    TOptional<FLuauFlowSyncedState> Presentation;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowHotReloadComplete, const FLuauFlowHotReloadResult&);
+
+UCLASS()
+class LUAUFLOWRUNTIME_API ULuauFlowSubsystem : public UWorldSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    ULuauFlowSubsystem();
+    ~ULuauFlowSubsystem() override;
+
+    bool ShouldCreateSubsystem(UObject* Outer) const override;
+    void Initialize(FSubsystemCollectionBase& Collection) override;
+    void OnWorldBeginPlay(UWorld& InWorld) override;
+    void Deinitialize() override;
+
+    static FLuauFlowWorldConfig ResolveConfig(const FLuauFlowWorldConfig& Config);
+    bool BootWithConfig(const FLuauFlowWorldConfig& Config);
+
+    ELuauFlowVMState GetVMState() const { return VMState; }
+    bool ShouldRunVM() const;
+    ELuauFlowCompletionAuthority GetCompletionAuthority() const;
+    ELuauFlowEntitySpawnPolicy GetEntitySpawnPolicy() const;
+    bool IsDeterministicExecution() const;
+    uint64 GetActionCatalogHash() const { return ActionCatalogHash; }
+    const TMap<FString, FString>& GetScriptRoots() const { return VfsRoots; }
+    static TArray<FLuauFlowNativeType> GetBuiltinFunctionTypes();
+    void GetRegisteredQueryTypes(TArray<FLuauFlowQueryType>& OutQueries) const;
+    bool RequestHotReload(const TArray<FString>& ChangedModules);
+    FLuauFlowHotReloadResult ExecuteHotReloadNow(const TArray<FString>& ChangedModules);
+    FString ResolveName(lf::NameId Id) const;
+    FLuauFlowHandle ResolveHandleById(uint64 EntityId) const;
+    // Borrow the sealed Inbound frame during OnOutboundReadyDelegate. The view expires at EndStep.
+    lf::BufferSlice GetInboundView() const;
+    bool GetEntityDebugSnapshots(TConstArrayView<uint64> EntityIds, TArray<FLuauFlowEntityDebugSnapshot>& OutSnapshots) const;
+    bool GetEntityDebugPosition(uint64 EntityId, FVector& OutPosition) const;
+    uint64 GetDebugGhostDrops() const;
+
+    // Providers must unregister before destruction and remain registered while selected.
+    bool RegisterStepDriverProvider(ILuauFlowStepDriver& Provider);
+    bool UnregisterStepDriverProvider(ILuauFlowStepDriver& Provider);
+    bool ExecuteStep(const FLuauFlowStepDriverToken& Token, uint32 LogicalFrameIndex, double LogicDeltaTime);
+    bool SubmitExternalFrame(const FLuauFlowStepDriverToken& Token, uint32 LogicalFrameIndex, double LogicDeltaTime);
+    bool ResumeDebugStep();
+#if WITH_EDITOR
+    bool AttachDebugger();
+    void DetachDebugger();
+    bool SetDebugBreakpoints(const FString& Source, TArray<FLuauFlowDebugBreakpoint>& Breakpoints);
+    bool RequestDebugPause();
+    bool ResumeDebugStep(ELuauFlowDebugResume Mode);
+    ELuauFlowDebugStop GetDebugStopReason() const;
+    void GetDebugStack(TArray<FLuauFlowDebugFrame>& OutFrames) const;
+    bool GetDebugVariables(int32 FrameId, bool bUpvalues, TArray<FLuauFlowDebugVariable>& OutVariables);
+    bool GetDebugTable(int32 TableId, TArray<FLuauFlowDebugVariable>& OutVariables);
+#endif
+    void AddDefaultWorldTickPrerequisite(UObject& Owner, FTickFunction& Prerequisite);
+
+    lf::BufferStatus SubmitActionDone(const FLuauFlowActionTicket& Ticket, lf::gen::Core::ActionResult Result);
+    // Borrow for the current boot only. Quiesce Mass producers before runtime teardown.
+    lf::InboundStaging* GetInboundStaging();
+    uint32 GetActiveActionToken(FLuauFlowHandle Handle) const;
+    bool DrainStagingForMigration();
+    void FaultRuntime(const FString& Reason);
+    FLuauFlowHandle CreateEntity(ELuauFlowHostType HostType, lf::NameId Script, uint32 SpawnFlags,
+        uint64 HostUserData, uint32 Seed = 0);
+    bool DestroyEntity(FLuauFlowHandle Handle, uint8 Reason);
+    bool Rebind(FLuauFlowHandle Handle, ELuauFlowHostType NewHost, uint64 NewUserData,
+        lf::gen::Core::MigrationHandoffPolicy Policy, FLuauFlowHandle& OutNewHandle, uint16& OutNewEpoch,
+        FLuauFlowActionTicket& OutNewTicket, bool& bOutIssuedNewTicket);
+    lf::BufferStatus WriteInboundRaw(uint16 MessageId, FLuauFlowHandle Target, const void* Payload,
+        uint16 Size, lf::ProducerKey Producer = {});
+    lf::NameId InternName(const FString& Name);
+
+    const lf::Runtime* GetRuntime() const;
+    uint64 GetRuntimeId() const { return RuntimeId; }
+    static bool IsVisualLogEnabled();
+
+    // Register schemas, dispatchers, query providers and other native capabilities before Boot.
+    FOnLuauFlowConfigureRuntime OnConfigureRuntimeDelegate;
+    FOnLuauFlowRuntimeLifecycle OnRuntimeStartedDelegate;
+    FOnLuauFlowRuntimeLifecycle OnRuntimeResetDelegate;
+    // Wraps a fresh step or debugger resume. AfterStep runs after the Outbound borrow has ended.
+    FOnLuauFlowStepBoundary OnBeforeStepDelegate;
+    FOnLuauFlowStepBoundary OnAfterStepDelegate;
+    FOnLuauFlowOutboundReady OnOutboundReadyDelegate;
+    FOnLuauFlowHotReloadComplete OnHotReloadCompleteDelegate;
+
+private:
+    friend class FLuauFlowRuntimeBootContext;
+    friend class UMassLuauFlowStepProcessor;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FLuauFlowExternalFrameQueueTest;
+    friend class FLuauFlowStepDriverSelectionTest;
+#endif
+
+    class FQueryProviderAdapter;
+
+    void DrainAuthorizedExternalFramesForMassPhase(FMassStepConsumerKey Key,
+        TArray<FLuauFlowPendingExternalFrame>& OutFrames);
+    bool ExecuteAuthorizedExternalFrameForMassPhase(FMassStepConsumerKey Key,
+        const FLuauFlowPendingExternalFrame& Frame);
+
+    void RegisterDefaultStepDriver();
+    void DeselectStepDriver();
+    ILuauFlowStepDriver* FindStepDriver(ELuauFlowStepDriver Mode) const;
+    bool ValidateConfig(FString& OutError) const;
+    bool FailBoot(const FString& Error);
+    bool IsPassiveWorld() const;
+    bool IsValidToken(const FLuauFlowStepDriverToken& Token) const;
+    bool CanStep() const;
+    bool IsFrameNewer(uint32 LogicalFrameIndex) const;
+    bool IsValidDeltaTime(double LogicDeltaTime) const;
+    bool AdvanceFrame(uint32 LogicalFrameIndex, double LogicDeltaTime);
+    bool ResumeDebugStepInternal(ELuauFlowDebugResume Mode);
+    FLuauFlowHotReloadResult ExecuteHotReload(TConstArrayView<FString> ChangedModules);
+    bool FinishStep(lf::StepStatus Status);
+    void FinishDeinitialize();
+    void RefreshVMState();
+
+    bool ConfigureVfs(FString& OutError);
+    bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
+    bool RegisterQueryProvider(ILuauFlowQueryProvider* Provider);
+    void ResetRuntime();
+    static bool ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
+        std::size_t* OutSize, bool* bOutBytecode, lf::VfsFreeFn* OutFree);
+    static void FreeScript(void* Context, std::uint8_t* Data);
+    static void* Allocate(void* Context, void* Ptr, std::size_t OldSize, std::size_t NewSize);
+    static void Log(void* Context, lf::LogLevel Level, const char* Message);
+    static void OnOutboundReady(void* Context, const std::uint8_t* Data, std::uint32_t Size,
+        std::uint32_t MessageCount, std::uint32_t FrameIndex);
+
+    TUniquePtr<lf::ActionCatalog> ActionCatalog;
+    TArray<TUniquePtr<FQueryProviderAdapter>> QueryProviderAdapters;
+    TUniquePtr<lf::Runtime> Runtime;
+    TUniquePtr<FLuauFlowStepTickFunction> DefaultStepDriver;
+    TArray<ILuauFlowStepDriver*, TInlineAllocator<3>> StepDrivers;
+    ILuauFlowStepDriver* ActiveDriver = nullptr;
+    uint64 ActiveDriverId = 0;
+    uint64 RuntimeId = 0;
+    uint64 ActionCatalogHash = 0;
+
+    FLuauFlowWorldConfig WorldConfig;
+    TMap<FString, FString> VfsRoots;
+    FString BytecodeDirectory;
+    TArray<FString> PendingReloadModules;
+    TDeque<FLuauFlowPendingExternalFrame> PendingExternalFrames;
+    TMap<ELuauFlowHostType, FOnLuauFlowBeforeDestroyEntity> BeforeDestroyCallbacks;
+    TSet<uint64> DestroyingEntities;
+    ELuauFlowVMState VMState = ELuauFlowVMState::Uninitialized;
+    uint32 LastExecutedFrameIndex = 0;
+    uint32 LastManualGCRequest = 0;
+    bool bHasFrame = false;
+    bool bInStep = false;
+    bool bHotReloading = false;
+    bool bDeinitializing = false;
+    bool bPendingShutdown = false;
+};

@@ -1,0 +1,28 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0.0",
+    "FriendlyName": "LuauFlow Mass",
+    "Description": "Minimal Mass ECS host binding for LuauFlow with thread-safe InboundStaging and per-entity intent executors.",
+    "Category": "Scripting",
+    "CreatedBy": "TXH Cat",
+    "CreatedByURL": "https://github.com/LuauFlow",
+    "DocsURL": "https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/README.md",
+    "SupportURL": "https://github.com/LuauFlow/LuauFlowUEPlugin/issues",
+    "EngineVersion": "5.8.0",
+    "EnabledByDefault": false,
+    "CanContainContent": false,
+    "SupportedTargetPlatforms": [ "Win64" ],
+    "Modules": [
+        {
+            "Name": "LuauFlowMass",
+            "Type": "Runtime",
+            "LoadingPhase": "Default",
+            "PlatformAllowList": [ "Win64" ]
+        }
+    ],
+    "Plugins": [
+        { "Name": "LuauFlowCore", "Enabled": true },
+        { "Name": "MassGameplay", "Enabled": true }
+    ]
+}

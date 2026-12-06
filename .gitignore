@@ -1,0 +1,22 @@
+# Unreal Engine plugin build artifacts.
+**/Binaries/
+**/Intermediate/
+**/Saved/
+**/DerivedDataCache/
+*.pdb
+
+# Synced LuauFlow Core sources, built-in scripts, tools, protocols, and prebuilt Luau libs.
+# Populate via LuauFlow/Tools/BuildLuau.py and LuauFlow/Tools/SyncToUE.py.
+/LuauFlowCore/Source/LuauThirdParty/Win64/
+/LuauFlowCore/Source/LuauThirdParty/Linux/
+/LuauFlowCore/Source/LuauFlowNative/Public/luauflow/
+/LuauFlowCore/Source/LuauFlowNative/Private/CoreSrc/
+/LuauFlowCore/Scripts/
+/LuauFlowCore/Protocols/
+/LuauFlowCore/Tools/
+
+# Local IDE / staging artifacts.
+.vscode/
+.vs/
+*.sln
+.luauflow-sync-*/

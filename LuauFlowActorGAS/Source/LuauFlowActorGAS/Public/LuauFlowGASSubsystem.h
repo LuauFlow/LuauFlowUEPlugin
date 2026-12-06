@@ -1,0 +1,102 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#pragma once
+
+#include "Containers/Array.h"
+#include "Containers/Map.h"
+#include "Delegates/IDelegateInstance.h"
+#include "GameplayAbilitySpecHandle.h"
+#include "LuauFlowTypes.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Templates/UniquePtr.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/ObjectPtr.h"
+#include "UObject/WeakObjectPtr.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+#include "luauflow/generated/Core.buffer.gen.hpp"
+#include "LuauFlowGASSubsystem.generated.h"
+
+class FLuauFlowGASDispatcher;
+class FLuauFlowGASQueryProvider;
+class FLuauFlowRuntimeBootContext;
+class UAbilitySystemComponent;
+class ULuauFlowActorSubsystem;
+class ULuauFlowComponent;
+class ULuauFlowGASBridge;
+class ULuauFlowSubsystem;
+struct FAbilityEndedData;
+
+UCLASS()
+class LUAUFLOWACTORGAS_API ULuauFlowGASSubsystem : public UWorldSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    ULuauFlowGASSubsystem();
+    ~ULuauFlowGASSubsystem() override;
+
+    bool ShouldCreateSubsystem(UObject* Outer) const override;
+    void Initialize(FSubsystemCollectionBase& Collection) override;
+    void Deinitialize() override;
+
+    // Set before boot when a project entry module loads the GAS boot script.
+    void SetEnabledForWorld(bool bEnabled);
+
+private:
+    friend class FLuauFlowGASDispatcher;
+    friend class FLuauFlowGASQueryProvider;
+    friend class ULuauFlowGASBridge;
+
+    void ConfigureRuntime(FLuauFlowRuntimeBootContext& Context);
+    void OnOutboundReady(const uint8* Data, uint32 Size, uint32 Count, uint32 Frame);
+    void OnCancelAction(FLuauFlowHandle Handle, uint32 Token);
+    void SubmitCompletion(const FLuauFlowActionTicket& Ticket, bool bWasCancelled);
+    bool TrackDetachedAbility(UAbilitySystemComponent& Component, FGameplayAbilitySpecHandle SpecHandle,
+        FObjectKey Instance, const FLuauFlowActionTicket& Ticket);
+    void OnDetachedAbilityEnded(const FAbilityEndedData& Data, TObjectKey<UAbilitySystemComponent> ComponentKey);
+    void PruneDetachedAbilities();
+    void ClearBridges();
+    bool IsRunning() const;
+    bool RegisterBridge(ULuauFlowComponent& Component, ULuauFlowGASBridge& Bridge);
+    void UnregisterBridge(ULuauFlowGASBridge& Bridge);
+    void SynchronizeBinding(ULuauFlowGASBridge& Bridge);
+    FLuauFlowHandle GetLiveHandle(const ULuauFlowGASBridge& Bridge) const;
+    ULuauFlowGASBridge* FindBridge(FLuauFlowHandle Handle) const;
+
+    struct FPendingCompletion
+    {
+        FLuauFlowActionTicket Ticket;
+        lf::gen::Core::ActionResult Result;
+    };
+
+    struct FDetachedAbility
+    {
+        FGameplayAbilitySpecHandle SpecHandle;
+        FObjectKey Instance;
+        FLuauFlowActionTicket Ticket;
+    };
+
+    struct FDetachedAbilities
+    {
+        FDelegateHandle EndedDelegate;
+        TArray<FDetachedAbility, TInlineAllocator<1>> Abilities;
+    };
+
+    UPROPERTY(Transient)
+    TObjectPtr<ULuauFlowSubsystem> Flow;
+
+    UPROPERTY(Transient)
+    TObjectPtr<ULuauFlowActorSubsystem> Actors;
+
+    TMap<TObjectKey<ULuauFlowComponent>, TWeakObjectPtr<ULuauFlowGASBridge>> Bridges;
+    TMap<uint64, TWeakObjectPtr<ULuauFlowGASBridge>> BoundBridges;
+    TArray<TWeakObjectPtr<ULuauFlowGASBridge>> BridgeSnapshot;
+    TArray<FPendingCompletion> PendingCompletions;
+    TMap<TObjectKey<UAbilitySystemComponent>, FDetachedAbilities> DetachedAbilitiesByASC;
+    TUniquePtr<FLuauFlowGASDispatcher> Dispatcher;
+    FDelegateHandle ConfigureDelegate;
+    FDelegateHandle OutboundDelegate;
+    FDelegateHandle CancelDelegate;
+    FDelegateHandle PostGarbageCollectDelegate;
+    bool bEnableForWorld = false;
+    bool bRegistered = false;
+};

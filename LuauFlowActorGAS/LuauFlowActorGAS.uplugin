@@ -1,0 +1,29 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0.0",
+    "FriendlyName": "LuauFlow Actor GAS",
+    "Description": "Optional Gameplay Ability System (GAS) bridge for LuauFlow Actor hosts, routing ability intents and exposing gameplay tags to scripts.",
+    "Category": "Scripting",
+    "CreatedBy": "TXH Cat",
+    "CreatedByURL": "https://github.com/LuauFlow",
+    "DocsURL": "https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/README.md",
+    "SupportURL": "https://github.com/LuauFlow/LuauFlowUEPlugin/issues",
+    "EngineVersion": "5.8.0",
+    "CanContainContent": false,
+    "EnabledByDefault": false,
+    "SupportedTargetPlatforms": [ "Win64" ],
+    "Modules": [
+        {
+            "Name": "LuauFlowActorGAS",
+            "Type": "Runtime",
+            "LoadingPhase": "Default",
+            "PlatformAllowList": [ "Win64" ]
+        }
+    ],
+    "Plugins": [
+        { "Name": "LuauFlowCore", "Enabled": true },
+        { "Name": "LuauFlowActor", "Enabled": true },
+        { "Name": "GameplayAbilities", "Enabled": true }
+    ]
+}

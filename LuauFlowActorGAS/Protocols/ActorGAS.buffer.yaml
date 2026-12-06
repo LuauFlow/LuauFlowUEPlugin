@@ -1,0 +1,45 @@
+schema: 1
+module: ActorGAS
+id_range: [0x1200, 0x12FF]
+deterministic: false
+imports: [Core]
+targets: [cpp, luau]
+output:
+  cpp_dir: Source/LuauFlowActorGAS/Public/Generated
+  luau_dir: Scripts/Generated
+
+messages:
+  - name: GameplayTagChanged
+    id: 0x1201
+    dir: in
+    fields:
+      - { name: Tag, type: name }
+      - { name: NewCount, type: i32 }
+  - name: GameplayEventReceived
+    id: 0x1202
+    dir: in
+    fields:
+      - { name: EventTag, type: name }
+      - { name: Instigator, type: handle }
+      - { name: Magnitude, type: f32 }
+  - name: TryActivateAbility
+    id: 0x1280
+    dir: out
+    dispatch: range
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: AbilityTag, type: name }
+  - name: CancelAbility
+    id: 0x1281
+    dir: out
+    dispatch: range
+    fields:
+      - { name: AbilityTag, type: name }
+  - name: ApplyEffect
+    id: 0x1282
+    dir: out
+    dispatch: range
+    fields:
+      - { name: EffectName, type: name }
+      - { name: Level, type: f32 }

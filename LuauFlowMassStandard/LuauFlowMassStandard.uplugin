@@ -1,0 +1,30 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0.0",
+    "FriendlyName": "LuauFlow Mass Standard",
+    "Description": "Optional adapters for standard Unreal Engine Mass movement, vertex animation texture (VAT) presentation, and per-client replication.",
+    "Category": "Scripting",
+    "CreatedBy": "TXH Cat",
+    "CreatedByURL": "https://github.com/LuauFlow",
+    "DocsURL": "https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/README.md",
+    "SupportURL": "https://github.com/LuauFlow/LuauFlowUEPlugin/issues",
+    "EngineVersion": "5.8.0",
+    "EnabledByDefault": false,
+    "CanContainContent": false,
+    "SupportedTargetPlatforms": [ "Win64" ],
+    "Modules": [
+        {
+            "Name": "LuauFlowMassStandard",
+            "Type": "Runtime",
+            "LoadingPhase": "Default",
+            "PlatformAllowList": [ "Win64" ]
+        }
+    ],
+    "Plugins": [
+        { "Name": "LuauFlowCore", "Enabled": true },
+        { "Name": "LuauFlowMass", "Enabled": true },
+        { "Name": "MassGameplay", "Enabled": true },
+        { "Name": "MassAI", "Enabled": true }
+    ]
+}

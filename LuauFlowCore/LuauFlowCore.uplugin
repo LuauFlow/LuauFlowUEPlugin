@@ -1,0 +1,35 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0.0",
+    "FriendlyName": "LuauFlow Core",
+    "Description": "Engine-agnostic C++20/Luau runtime for behavior orchestration and script integration across players, NPCs, vehicles, Mass entities, and custom units. Uses a binary Buffer protocol and includes a thin Unreal Engine bridge and editor tools.",
+    "Category": "Scripting",
+    "CreatedBy": "TXH Cat",
+    "CreatedByURL": "https://github.com/LuauFlow",
+    "DocsURL": "https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/README.md",
+    "SupportURL": "https://github.com/LuauFlow/LuauFlowUEPlugin/issues",
+    "EngineVersion": "5.8.0",
+    "CanContainContent": false,
+    "SupportedTargetPlatforms": [ "Win64" ],
+    "Modules": [
+        {
+            "Name": "LuauFlowNative",
+            "Type": "Runtime",
+            "LoadingPhase": "Default",
+            "PlatformAllowList": [ "Win64" ]
+        },
+        {
+            "Name": "LuauFlowRuntime",
+            "Type": "Runtime",
+            "LoadingPhase": "Default",
+            "PlatformAllowList": [ "Win64" ]
+        },
+        {
+            "Name": "LuauFlowEditor",
+            "Type": "Editor",
+            "LoadingPhase": "PostEngineInit",
+            "PlatformAllowList": [ "Win64" ]
+        }
+    ]
+}
