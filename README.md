@@ -75,6 +75,21 @@ Enable `LuauFlowMass`, `LuauFlowActorGAS`, `LuauFlowMassStandard`, or `LuauFlowM
 
 ---
 
+## Watchdog and PIE load diagnostics
+
+When upgrading the plugin, update [LuauFlow Core](https://github.com/LuauFlow/LuauFlow), sync it as described above and rebuild. The plugin uses new C++ configuration fields and load timing APIs.
+
+Development builds allow 2000 ms for Boot, 1000 ms for hot reload preparation and 50 ms for regular frames. The first frame inherits the regular limit. For a large initial Mass spawn, run these commands before starting PIE to extend only the first frame and log load timings.
+
+```text
+luauflow.watchdog.FirstStepMs 1000
+luauflow.watchdog.LogTimings 1
+```
+
+Later frames keep the regular limit. Use `luauflow.watchdog.FirstStepMs -1` to inherit the World setting on the next Boot. Use `luauflow.watchdog.LogTimings 0` to stop logging successful loads. Failure diagnostics remain available. See [Configuring the watchdog in PIE](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/05-UE-Integration.md#23-configuring-the-watchdog-in-pie) for the full list of fields, overrides and log details.
+
+---
+
 ## Documentation
 
 Full architecture, scripting, custom Buffer protocol authoring, UE integration guides, and Editor tooling documentation live in the **[LuauFlow User Guide](https://github.com/LuauFlow/LuauFlow)** (`UserGuide/README.md` in the `LuauFlow` repository):

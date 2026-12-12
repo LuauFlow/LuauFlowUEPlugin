@@ -199,6 +199,7 @@ return boot
         Config.EntryModule = Script.EntryModule;
         Config.FixedDtMs = 50;
         Config.MatchSeed = 173;
+        Config.BootWatchdogMs = Config.FirstStepWatchdogMs = Config.HotReloadWatchdogMs = 1u;
         Config.bEnableCoreDeterminism = true;
         if (!TestTrue(TEXT("Boot deterministic preset with built-in AST guard"), Subsystem->BootWithConfig(Config)) ||
             !TestTrue(TEXT("Execute one deterministic logical frame"), Subsystem->ExecuteStep(External.Token, 7, 0.05)))
@@ -206,6 +207,9 @@ return boot
             return false;
         }
         const lf::Runtime& Runtime = *Subsystem->GetRuntime();
+        TestEqual(TEXT("Deterministic boot ignores wall time"), Runtime.GetBootTimings().BudgetMs, 0u);
+        TestEqual(TEXT("Deterministic first frame ignores wall time"), Runtime.GetStats().FirstStepWatchdogMs, 0u);
+        TestEqual(TEXT("Deterministic reload budget is off"), Subsystem->GetWorldConfig().HotReloadWatchdogMs.GetValue(), 0u);
         OutHash = Runtime.GetLastFrameHash();
         uint64 Historical = 0;
         TestTrue(TEXT("Preset installed the core simulation authority"), Runtime.GetDeterministicSim() != nullptr);
@@ -937,6 +941,65 @@ return boot
     TestTrue(TEXT("Both asset orders assign the same NameIds"), ForwardNames == ReverseNames);
     TestTrue(TEXT("Both asset orders emit identical Outbound bytes"), !ForwardBytes.IsEmpty() && ForwardBytes == ReverseBytes);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowWatchdogTest, "LuauFlow.Core.WatchdogPhases", LuauFlowTestFlags)
+
+bool FLuauFlowWatchdogTest::RunTest(const FString&)
+{
+    const auto Defaults = ULuauFlowSubsystem::ResolveConfig({});
+    TestEqual(TEXT("Boot default"), Defaults.BootWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 2000u);
+    TestEqual(TEXT("Reload default"), Defaults.HotReloadWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 1000u);
+    TestEqual(TEXT("First step inherits regular"), Defaults.FirstStepWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 50u);
+    FLuauFlowTestScript Script(TEXT("return require('@luauflow/boot')"));
+    if (!TestTrue(TEXT("Write watchdog test entry"), Script.bSaved))
+    {
+        return false;
+    }
+    const auto CheckBudgets = [this, &Script](FLuauFlowWorldConfig Config, uint32 Boot, uint32 Reload,
+        uint32 First, uint32 Regular)
+    {
+        FLuauFlowTestDriver Driver(ELuauFlowStepDriver::ExternalLogicFrame, 2);
+        FLuauFlowTestWorld World;
+        auto* Flow = World.GetSubsystem();
+        Config.ExecutionPreset = ELuauFlowExecutionPreset::ExternalSimulation;
+        Config.ScriptRoots.Add(TEXT("wp9-test"), Script.Directory);
+        Config.EntryModule = Script.EntryModule;
+        if (!TestNotNull(TEXT("Game subsystem"), Flow) ||
+            !TestTrue(TEXT("External driver"), Flow->RegisterStepDriverProvider(Driver)) ||
+            !TestTrue(TEXT("Boot watchdog fixture"), Flow->BootWithConfig(Config)))
+        {
+            return false;
+        }
+        const auto* Native = Flow->GetRuntime();
+        TestEqual(TEXT("Native Boot budget"), Native->GetBootTimings().BudgetMs, UE_BUILD_SHIPPING ? 0u : Boot);
+        TestTrue(TEXT("Run first frame"), Flow->ExecuteStep(Driver.Token, 42, 0.016));
+        TestEqual(TEXT("Actual first frame budget"), Native->GetStats().LastStepWatchdogMs, UE_BUILD_SHIPPING ? 0u : First);
+        TestTrue(TEXT("Reload between frames"), Flow->ExecuteHotReloadNow({Script.EntryModule}).Status == lf::HotReloadStatus::Ok);
+        TestEqual(TEXT("Native HotReload budget"), Native->GetHotReloadTimings().BudgetMs, UE_BUILD_SHIPPING ? 0u : Reload);
+        TestTrue(TEXT("Run regular frame"), Flow->ExecuteStep(Driver.Token, 43, 0.016));
+        TestEqual(TEXT("Regular frame after reload"), Native->GetStats().LastStepWatchdogMs, UE_BUILD_SHIPPING ? 0u : Regular);
+        return true;
+    };
+    FLuauFlowWorldConfig Config;
+    Config.ScriptWatchdogMs = 73u;
+    Config.BootWatchdogMs = 900u;
+    Config.HotReloadWatchdogMs = 810u;
+    {
+        const TGuardConsoleVariable<int32> Master(TEXT("luauflow.watchdog.Ms"), 91);
+        const TGuardConsoleVariable<int32> Boot(TEXT("luauflow.watchdog.BootMs"), -1);
+        const TGuardConsoleVariable<int32> Reload(TEXT("luauflow.watchdog.HotReloadMs"), -1);
+        const TGuardConsoleVariable<int32> First(TEXT("luauflow.watchdog.FirstStepMs"), -1);
+        if (!CheckBudgets(Config, 900, 810, 91, 91)) { return false; }
+    }
+    Config.FirstStepWatchdogMs = 1000u;
+    const TGuardConsoleVariable<int32> Master(TEXT("luauflow.watchdog.Ms"), -1);
+    const TGuardConsoleVariable<int32> Boot(TEXT("luauflow.watchdog.BootMs"), 950);
+    const TGuardConsoleVariable<int32> Reload(TEXT("luauflow.watchdog.HotReloadMs"), 0);
+    const TGuardConsoleVariable<int32> First(TEXT("luauflow.watchdog.FirstStepMs"), 125);
+    if (!CheckBudgets(Config, 950, 0, 125, 73)) { return false; }
+    Config.ScriptWatchdogMs = 0u;
+    return CheckBudgets(Config, 0, 0, 0, 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowManualGCTest, "LuauFlow.Core.ManualGC", LuauFlowTestFlags)

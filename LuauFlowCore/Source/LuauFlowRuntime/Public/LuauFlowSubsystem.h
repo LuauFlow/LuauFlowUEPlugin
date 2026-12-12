@@ -96,6 +96,7 @@ public:
     bool ShouldRunVM() const;
     ELuauFlowCompletionAuthority GetCompletionAuthority() const;
     ELuauFlowEntitySpawnPolicy GetEntitySpawnPolicy() const;
+    const FLuauFlowWorldConfig& GetWorldConfig() const { return WorldConfig; }
     ELuauFlowStepDriver GetStepDriverMode() const { return WorldConfig.StepDriverMode.GetValue(); }
     bool IsDeterministicExecution() const;
     lf::NumericEvalStatus EvaluateNumericFormula(lf::NumericFormulaHandle Handle, TConstArrayView<double> Inputs,

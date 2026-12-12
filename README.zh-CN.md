@@ -75,6 +75,21 @@ python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundl
 
 ---
 
+## Watchdog 与 PIE 加载诊断
+
+升级插件时请同时更新 [LuauFlow 内核](https://github.com/LuauFlow/LuauFlow)，按上文重新同步并编译。插件使用了新的 C++ 配置字段和加载统计接口。
+
+开发环境默认给 Boot 2000 ms、热重载准备 1000 ms、常规帧 50 ms。首帧默认继承常规帧预算。若项目集中生成大量 Mass 实体，可在进入 PIE 前执行以下命令，单独放宽首帧预算并记录加载耗时。
+
+```text
+luauflow.watchdog.FirstStepMs 1000
+luauflow.watchdog.LogTimings 1
+```
+
+后续帧继续使用常规预算。执行 `luauflow.watchdog.FirstStepMs -1` 后，下次 Boot 恢复继承 World 配置。执行 `luauflow.watchdog.LogTimings 0` 关闭成功摘要，失败诊断仍然保留。完整字段、控制台覆写和日志解读见[在 PIE 中配置 Watchdog](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md#23-在-pie-中配置-watchdog)。
+
+---
+
 ## 文档指引
 
 完整的架构说明、Luau 脚本编写、自定义 Buffer 协议生成、UE 接入与编辑器工具链教程请查阅 **[LuauFlow 用户指南](https://github.com/LuauFlow/LuauFlow)**（位于 `LuauFlow` 仓库的 `UserGuide/README.md`）：

@@ -20,4 +20,8 @@ int32 GetBufferLogLevel();
 int32 GetGCStepKB();
 uint32 GetManualGCRequest();
 int32 GetWatchdogMs();
+int32 GetBootWatchdogMs();
+int32 GetHotReloadWatchdogMs();
+int32 GetFirstStepWatchdogMs();
+bool LogWatchdogTimings();
 }

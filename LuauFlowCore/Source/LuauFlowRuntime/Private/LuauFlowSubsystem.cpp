@@ -231,7 +231,7 @@ FLuauFlowWorldConfig ApplyPreset(const FLuauFlowWorldConfig& Config)
     Resolved.CompletionAuthority = bCoreDeterministic ? ELuauFlowCompletionAuthority::CoreDeterministicSim
         : bExternalSimulation ? ELuauFlowCompletionAuthority::ProjectSimulation : ELuauFlowCompletionAuthority::HostExecutor;
     Resolved.bEnableNativeCodegen = !bCoreDeterministic;
-    Resolved.ScriptWatchdogMs = bCoreDeterministic || UE_BUILD_SHIPPING ? 0u : 50u;
+    Resolved.ScriptWatchdogMs = bCoreDeterministic || UE_BUILD_SHIPPING ? 0u : lf::RuntimeConfig{}.WatchdogMs;
     return Resolved;
 }
 
@@ -244,6 +244,49 @@ void ApplyOverrides(FLuauFlowWorldConfig& Resolved, const FLuauFlowWorldConfig& 
     Resolved.CompletionAuthority = Overrides.CompletionAuthority.Get(Resolved.CompletionAuthority.GetValue());
     Resolved.bEnableNativeCodegen = Overrides.bEnableNativeCodegen.Get(Resolved.bEnableNativeCodegen.GetValue());
     Resolved.ScriptWatchdogMs = Overrides.ScriptWatchdogMs.Get(Resolved.ScriptWatchdogMs.GetValue());
+}
+
+FLuauFlowWorldConfig ResolveWorldConfig(const FLuauFlowWorldConfig& Overrides, bool bUseConsole)
+{
+    using namespace LuauFlow::RuntimeConsole;
+    FLuauFlowWorldConfig World = ApplyPreset(Overrides);
+    ApplyOverrides(World, Overrides);
+    const bool bDeterministic = World.bDeterministicExecution.GetValue();
+    const auto Select = [](int32 Console, uint32 Fallback)
+    {
+        return Console >= 0 ? static_cast<uint32>(Console) : Fallback;
+    };
+    // Keep explicit incompatible deterministic master settings visible to ValidateConfig.
+    uint32 Regular = World.ScriptWatchdogMs.GetValue();
+    if (UE_BUILD_SHIPPING)
+    {
+        Regular = 0;
+    }
+    else if (bUseConsole && !bDeterministic && Regular)
+    {
+        Regular = Select(GetWatchdogMs(), Regular);
+    }
+    World.ScriptWatchdogMs = Regular;
+    const bool bEnabled = Regular && !bDeterministic;
+    const lf::RuntimeConfig Defaults;
+    World.BootWatchdogMs = bEnabled ? Select(bUseConsole ? GetBootWatchdogMs() : -1,
+        Overrides.BootWatchdogMs.Get(Defaults.BootWatchdogMs)) : 0u;
+    World.HotReloadWatchdogMs = bEnabled ? Select(bUseConsole ? GetHotReloadWatchdogMs() : -1,
+        Overrides.HotReloadWatchdogMs.Get(Defaults.HotReloadWatchdogMs)) : 0u;
+    World.FirstStepWatchdogMs = bEnabled ? Select(bUseConsole ? GetFirstStepWatchdogMs() : -1,
+        Overrides.FirstStepWatchdogMs.Get(Regular)) : 0u;
+    return World;
+}
+
+void LogLoadTimings(const TCHAR* Phase, const FString& Entry, const lf::ModuleLoadTimings& T)
+{
+    if (LuauFlow::RuntimeConsole::LogWatchdogTimings())
+    {
+        UE_LOG(LogLuauFlow, Display, TEXT("Phase=%s Entry=%s Budget=%ums Elapsed=%.3fms Modules=%u ")
+            TEXT("Read=%.3fms Compile=%.3fms Load=%.3fms Codegen=%.3fms Execute=%.3fms SlowestModule=%s SlowestModuleMs=%.3f"),
+            Phase, *Entry, T.BudgetMs, T.ElapsedMs, T.ModuleCount, T.ReadMs, T.CompileMs, T.LoadMs, T.CodegenMs,
+            T.ExecuteMs, UTF8_TO_TCHAR(T.SlowestModule.c_str()), T.SlowestModuleMs);
+    }
 }
 }
 
@@ -565,9 +608,7 @@ void ULuauFlowSubsystem::NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableRea
 
 FLuauFlowWorldConfig ULuauFlowSubsystem::ResolveConfig(const FLuauFlowWorldConfig& Config)
 {
-    FLuauFlowWorldConfig Resolved = ApplyPreset(Config);
-    ApplyOverrides(Resolved, Config);
-    return Resolved;
+    return ResolveWorldConfig(Config, false);
 }
 
 void ULuauFlowSubsystem::RegisterDefaultStepDriver()
@@ -739,7 +780,7 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     ActionCatalogHash = 0;
     VfsRoots.Reset();
     bHasFrame = false;
-    WorldConfig = ResolveConfig(Config);
+    WorldConfig = ResolveWorldConfig(Config, true);
     FString Error;
     if (!ValidateConfig(Error))
     {
@@ -752,14 +793,6 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     }
 
     RegisterDefaultStepDriver();
-    if (!IsDeterministicExecution())
-    {
-        const int32 WatchdogOverrideMs = LuauFlow::RuntimeConsole::GetWatchdogMs();
-        if (UE_BUILD_SHIPPING || WatchdogOverrideMs >= 0)
-        {
-            WorldConfig.ScriptWatchdogMs = UE_BUILD_SHIPPING ? 0u : static_cast<uint32>(WatchdogOverrideMs);
-        }
-    }
 
     const ELuauFlowStepDriver DriverMode = WorldConfig.StepDriverMode.GetValue();
     ILuauFlowStepDriver* SelectedDriver = FindStepDriver(DriverMode);
@@ -857,12 +890,16 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     const int32 GCStepOverrideKB = LuauFlow::RuntimeConsole::GetGCStepKB();
     NativeConfig.GCStepBudgetKB = GCStepOverrideKB < 0 ? WorldConfig.GCStepBudgetKB : static_cast<uint32>(GCStepOverrideKB);
     NativeConfig.WatchdogMs = WorldConfig.ScriptWatchdogMs.GetValue();
+    NativeConfig.BootWatchdogMs = WorldConfig.BootWatchdogMs.GetValue();
+    NativeConfig.HotReloadWatchdogMs = WorldConfig.HotReloadWatchdogMs.GetValue();
+    NativeConfig.FirstStepWatchdogMs = WorldConfig.FirstStepWatchdogMs.GetValue();
 
     if (!Runtime->Boot(NativeConfig))
     {
         return FailBoot(TEXT("Native runtime rejected Boot. See the preceding LuauFlow diagnostic."));
     }
 
+    LogLoadTimings(TEXT("Boot"), WorldConfig.EntryModule, Runtime->GetBootTimings());
     RuntimeId = Runtime->GetRuntimeId();
     ActiveDriver = SelectedDriver;
     ActiveDriverId = SelectedDriver->GetDriverId();
@@ -970,6 +1007,10 @@ FLuauFlowHotReloadResult ULuauFlowSubsystem::ExecuteHotReload(TConstArrayView<FS
     const std::vector<std::string_view> Modules(Paths.begin(), Paths.end());
     lf::HotReloadResult Native;
     Runtime->HotReload(Modules, Native);
+    if (Native.Status == lf::HotReloadStatus::Ok && Runtime->GetHotReloadTimings().ModuleCount)
+    {
+        LogLoadTimings(TEXT("HotReload"), WorldConfig.EntryModule, Runtime->GetHotReloadTimings());
+    }
     FLuauFlowHotReloadResult Result;
     Result.Status = Native.Status;
     Result.MigratedEntities = static_cast<int32>(Native.MigratedEntities);

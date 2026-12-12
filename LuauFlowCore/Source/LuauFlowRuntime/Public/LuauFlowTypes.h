@@ -199,6 +199,16 @@ struct LUAUFLOWRUNTIME_API FLuauFlowWorldConfig
     TOptional<uint32> ScriptWatchdogMs;
 
     UPROPERTY(EditAnywhere, Category = "VM")
+    TOptional<uint32> BootWatchdogMs;
+
+    UPROPERTY(EditAnywhere, Category = "VM")
+    TOptional<uint32> HotReloadWatchdogMs;
+
+    /** Unset inherits the resolved regular frame budget. Zero disables only the first frame limit. */
+    UPROPERTY(EditAnywhere, Category = "VM")
+    TOptional<uint32> FirstStepWatchdogMs;
+
+    UPROPERTY(EditAnywhere, Category = "VM")
     bool bEnableNumericFormulaEval = false;
 
     UPROPERTY(EditAnywhere, Category = "VM", meta = (ClampMin = "1"))
