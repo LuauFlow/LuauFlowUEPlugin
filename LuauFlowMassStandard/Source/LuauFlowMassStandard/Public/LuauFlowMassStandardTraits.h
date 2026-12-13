@@ -35,6 +35,10 @@ public:
     UPROPERTY(EditAnywhere, Category = VAT)
     int32 IdleVATRowIndex = 0;
 
+    /** Existing four-float materials only. All entities sharing an ISM must use the same layout. */
+    UPROPERTY(EditAnywhere, Category = VAT)
+    bool bUseLegacyVATLayout = false;
+
     UPROPERTY(EditAnywhere, Category = Replication)
     bool bEnableBubbleReplication = false;
 

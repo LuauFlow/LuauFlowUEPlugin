@@ -348,6 +348,20 @@ bool FLuauFlowRuntimeBootContext::RegisterHostDispatcher(lf::HostType HostType, 
     return Subsystem.Runtime && Subsystem.Runtime->RegisterHostDispatcher(HostType, Dispatcher);
 }
 
+bool FLuauFlowRuntimeBootContext::RegisterHostCleanup(ELuauFlowHostType HostType,
+    FOnLuauFlowBeforeDestroyEntity Callback)
+{
+    // Virtual composes its own guard. Mass removal notifications are irreversible
+    // and must retain their exclusive lifecycle callback.
+    if (HostType != ELuauFlowHostType::Actor || !Callback.IsBound() ||
+        Subsystem.HostCleanupCallbacks.Contains(HostType))
+    {
+        return false;
+    }
+    Subsystem.HostCleanupCallbacks.Add(HostType, MoveTemp(Callback));
+    return true;
+}
+
 bool FLuauFlowRuntimeBootContext::RegisterBeforeDestroyEntity(ELuauFlowHostType HostType,
     FOnLuauFlowBeforeDestroyEntity Callback)
 {
@@ -565,6 +579,7 @@ void ULuauFlowSubsystem::ReleaseRuntime()
     RuntimeId = 0;
     QueryProviderAdapters.Reset();
     BeforeDestroyCallbacks.Reset();
+    HostCleanupCallbacks.Reset();
     UserBeforeDestroyVirtual.Reset();
     UserVirtualDispatcher = nullptr;
     VirtualDispatcher.Reset();
@@ -603,6 +618,7 @@ void ULuauFlowSubsystem::NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableRea
         Binding->RuntimeUnavailable(OldId, Reason);
     }
     PendingBindingStops.Reset();
+    PausedDestroys.Reset();
     OnRuntimeUnavailableDelegate.Broadcast(OldId, Reason);
 }
 
@@ -852,6 +868,10 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     {
         return false;
     }
+    if (!BootContext.ConfigurationError.IsEmpty())
+    {
+        return FailBoot(BootContext.ConfigurationError);
+    }
     if (IsDeterministicExecution())
     {
         for (std::size_t Index = 0; Index < Schemas.GetModuleCount(); ++Index)
@@ -958,7 +978,8 @@ bool ULuauFlowSubsystem::IsValidToken(const FLuauFlowStepDriverToken& Token) con
 
 bool ULuauFlowSubsystem::CanStep() const
 {
-    return VMState == ELuauFlowVMState::Running && !bInStep && !bHotReloading && LuauFlow::RuntimeConsole::IsStepEnabled();
+    return VMState == ELuauFlowVMState::Running && !bInStep && !bHotReloading && DestroyingEntities.IsEmpty() &&
+        LuauFlow::RuntimeConsole::IsStepEnabled();
 }
 
 bool ULuauFlowSubsystem::RequestHotReload(const TArray<FString>& ChangedModules)
@@ -979,7 +1000,8 @@ bool ULuauFlowSubsystem::RequestHotReload(const TArray<FString>& ChangedModules)
 FLuauFlowHotReloadResult ULuauFlowSubsystem::ExecuteHotReloadNow(const TArray<FString>& ChangedModules)
 {
     check(IsInGameThread());
-    if (bInStep || bHotReloading || VMState != ELuauFlowVMState::Running || !BytecodeDirectory.IsEmpty())
+    if (bInStep || bHotReloading || !DestroyingEntities.IsEmpty() ||
+        VMState != ELuauFlowVMState::Running || !BytecodeDirectory.IsEmpty())
     {
         FLuauFlowHotReloadResult Result;
         Result.Diagnostics.Add(TEXT("Hot reload requires an idle, running LuauFlow subsystem."));
@@ -1232,7 +1254,7 @@ bool ULuauFlowSubsystem::ResumeDebugStep()
 bool ULuauFlowSubsystem::ResumeDebugStepInternal(ELuauFlowDebugResume Mode)
 {
     check(IsInGameThread());
-    if (VMState != ELuauFlowVMState::DebugPaused || bInStep)
+    if (VMState != ELuauFlowVMState::DebugPaused || bInStep || !DestroyingEntities.IsEmpty())
     {
         return false;
     }
@@ -1277,6 +1299,17 @@ bool ULuauFlowSubsystem::FinishStep(lf::StepStatus Status)
     }
     RefreshVMState();
     FlushPendingBindingStops();
+    if (VMState == ELuauFlowVMState::Running && !PausedDestroys.IsEmpty())
+    {
+        // Keep later requests visible to reentrant callbacks until each guard runs.
+        for (int32 Index = 0; Index < PausedDestroys.Num(); ++Index)
+        {
+            const auto Request = PausedDestroys[Index];
+            PausedDestroys[Index].Key = {};
+            DestroyEntity(Request.Key, Request.Value);
+        }
+        PausedDestroys.Reset();
+    }
     OnAfterStepDelegate.Broadcast();
     if (bPendingShutdown)
     {
@@ -1370,27 +1403,71 @@ FLuauFlowHandle ULuauFlowSubsystem::CreateEntity(ELuauFlowHostType HostType, lf:
     return LuauFlow::ToUE(Handle);
 }
 
+bool ULuauFlowSubsystem::IsDestroyPending(uint64 EntityId) const
+{
+    check(IsInGameThread());
+    return DestroyingEntities.Contains(EntityId) || PausedDestroys.ContainsByPredicate([EntityId](const auto& Request)
+    {
+        return Request.Key.GetEntityId() == EntityId;
+    });
+}
+
 bool ULuauFlowSubsystem::DestroyEntity(FLuauFlowHandle Handle, uint8 Reason)
 {
     check(IsInGameThread());
     const lf::Handle NativeHandle = LuauFlow::FromUE(Handle);
-    if (VMState != ELuauFlowVMState::Running || !Runtime->CanDestroyEntity(NativeHandle) ||
-        DestroyingEntities.Contains(Handle.GetEntityId()))
+    if (IsDestroyPending(Handle.GetEntityId()))
     {
         return false;
     }
 
-    if (const auto* Registered = BeforeDestroyCallbacks.Find(Handle.GetHostType()); Registered && Registered->IsBound())
+    const auto* Guard = BeforeDestroyCallbacks.Find(Handle.GetHostType());
+    const auto* Cleanup = HostCleanupCallbacks.Find(Handle.GetHostType());
+    const bool bPaused = VMState == ELuauFlowVMState::DebugPaused;
+    if (bPaused)
     {
-        // The callback can destroy another entity or tear down the world.
-        const FOnLuauFlowBeforeDestroyEntity Callback = *Registered;
-        DestroyingEntities.Add(Handle.GetEntityId());
-        const bool bAllowed = Callback.Execute(Handle);
-        DestroyingEntities.Remove(Handle.GetEntityId());
-        if (!bAllowed || VMState != ELuauFlowVMState::Running)
+        if (!Cleanup || !Cleanup->IsBound() || !Runtime->GetHandleRegistry().IsValidExact(NativeHandle))
         {
             return false;
         }
+        if (Guard && Guard->IsBound())
+        {
+            // A veto on resume must leave the executor and visual intact.
+            PausedDestroys.Emplace(Handle, Reason);
+            return true;
+        }
+    }
+    else if (VMState != ELuauFlowVMState::Running || !Runtime->CanDestroyEntity(NativeHandle))
+    {
+        return false;
+    }
+
+    // Copy a delegate before invoking it. A callback may destroy another entity or tear down the world.
+    const uint64 PreviousRuntimeId = GetRuntimeId();
+    const auto PreviousState = VMState;
+    auto Invoke = [&](const FOnLuauFlowBeforeDestroyEntity& Registered)
+    {
+        const FOnLuauFlowBeforeDestroyEntity Callback = Registered;
+        DestroyingEntities.Add(Handle.GetEntityId());
+        const bool bAllowed = Callback.Execute(Handle);
+        DestroyingEntities.Remove(Handle.GetEntityId());
+        return bAllowed && VMState == PreviousState && PreviousRuntimeId == GetRuntimeId() &&
+            (bPaused || Runtime->CanDestroyEntity(NativeHandle));
+    };
+
+    // A dead project guard no longer vetoes. Required host cleanup must still be bound.
+    if (Guard && (Guard->IsBound() ? !Invoke(*Guard) : Handle.GetHostType() != ELuauFlowHostType::Actor))
+    {
+        return false;
+    }
+    if (Cleanup && (!Cleanup->IsBound() || !Invoke(*Cleanup)))
+    {
+        return false;
+    }
+    if (bPaused)
+    {
+        PausedDestroys.Emplace(Handle, Reason);
+        return true;
     }
     const bool bDestroyed = Runtime->DestroyEntity(NativeHandle, Reason);
     if (bDestroyed)
@@ -1453,10 +1530,23 @@ bool ULuauFlowSubsystem::Rebind(FLuauFlowHandle Handle, ELuauFlowHostType NewHos
     OutNewEpoch = 0;
     OutNewTicket = {};
     bOutIssuedNewTicket = false;
-    if (VMState != ELuauFlowVMState::Running || DestroyingEntities.Contains(Handle.GetEntityId()) ||
+    if (VMState != ELuauFlowVMState::Running || IsDestroyPending(Handle.GetEntityId()) ||
         ScriptBindings.Contains(Handle.Raw))
     {
         return false;
+    }
+
+    // A previous Cancel/Reemit may have revoked the ticket while its token remains
+    // in the slot. Never reissue that token merely because a later host asks to continue.
+    using FPolicy = lf::gen::Core::MigrationHandoffPolicy;
+    if (Policy == FPolicy::ContinueExisting && !Runtime->GetDeterministicSim())
+    {
+        const auto* Slot = Runtime->GetHandleRegistry().FindInFlight(LuauFlow::FromUE(Handle));
+        if (Slot && Slot->ActiveHandle.IsZero() && Runtime->GetActiveActionToken(LuauFlow::FromUE(Handle)) != 0 &&
+            !Slot->bCompleted)
+        {
+            Policy = FPolicy::Reemit;
+        }
     }
 
     lf::Handle NewHandle;

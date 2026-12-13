@@ -245,10 +245,7 @@ bool ULuauFlowComponent::PrepareForMigrationTarget(FLuauFlowHandle IncomingHandl
             Actors->GetWorld() == GetWorld() && Actors->FlowSubsystem &&
             Actors->FlowSubsystem->GetVMState() == ELuauFlowVMState::Running &&
             !Actors->Entities.Contains(EntityId) &&
-            !Actors->PendingDestroys.ContainsByPredicate([EntityId](const auto& Pending)
-            {
-                return Pending.Handle.GetEntityId() == EntityId;
-            });
+            !Actors->FlowSubsystem->IsDestroyPending(EntityId);
     };
     if (!IncomingHandle.IsValid() || !CanReceive())
     {

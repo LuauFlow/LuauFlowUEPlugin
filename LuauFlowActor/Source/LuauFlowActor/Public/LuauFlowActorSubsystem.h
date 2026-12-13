@@ -62,14 +62,8 @@ private:
     class FActorQueryProvider;
     class FRegisteredQueryProvider;
 
-    struct FPendingDestroy
-    {
-        FLuauFlowHandle Handle;
-        uint8 Reason;
-    };
-
     void ConfigureRuntime(FLuauFlowRuntimeBootContext& BootContext);
-    void FlushPendingDestroys(const uint8* Data, uint32 Size, uint32 MessageCount, uint32 FrameIndex);
+    bool BeforeDestroyEntity(FLuauFlowHandle Handle);
     void ClearRecords();
     FLuauFlowHandle CreateEntityRecord(const FString& ScriptModule, uint32 SpawnFlags,
         TSharedPtr<ILuauFlowActorIntentExecutor> Executor, uint32 Seed);
@@ -83,7 +77,6 @@ private:
     void RefreshLookAtReferences(uint64 TargetId);
 
     TMap<uint64, FLuauFlowActorEntityRecord> Entities;
-    TArray<FPendingDestroy> PendingDestroys;
     TMultiMap<uint64, uint64> LookAtObservers;
     TMap<FName, FLuauFlowActorExecutorFactory> ExecutorFactories;
     TArray<TUniquePtr<FRegisteredQueryProvider>> QueryProviders;
@@ -91,6 +84,6 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<ULuauFlowSubsystem> FlowSubsystem;
     FDelegateHandle ConfigureRuntimeHandle;
-    FDelegateHandle OutboundReadyHandle;
+    FDelegateHandle UnavailableHandle;
     bool bClearingRecords = false;
 };

@@ -260,8 +260,8 @@ void ULuauFlowActorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Dispatcher = MakeUnique<FLuauFlowActorDispatcher>(*this);
     ConfigureRuntimeHandle = FlowSubsystem->OnConfigureRuntimeDelegate.AddUObject(
         this, &ULuauFlowActorSubsystem::ConfigureRuntime);
-    OutboundReadyHandle = FlowSubsystem->OnOutboundReadyDelegate.AddUObject(
-        this, &ULuauFlowActorSubsystem::FlushPendingDestroys);
+    UnavailableHandle = FlowSubsystem->OnRuntimeUnavailableDelegate.AddWeakLambda(
+        this, [this](uint64, ELuauFlowRuntimeUnavailableReason) { ClearRecords(); });
 }
 
 void ULuauFlowActorSubsystem::Deinitialize()
@@ -269,7 +269,7 @@ void ULuauFlowActorSubsystem::Deinitialize()
     if (FlowSubsystem)
     {
         FlowSubsystem->OnConfigureRuntimeDelegate.Remove(ConfigureRuntimeHandle);
-        FlowSubsystem->OnOutboundReadyDelegate.Remove(OutboundReadyHandle);
+        FlowSubsystem->OnRuntimeUnavailableDelegate.Remove(UnavailableHandle);
     }
     ClearRecords();
     QueryProviders.Reset();
@@ -283,7 +283,6 @@ void ULuauFlowActorSubsystem::ClearRecords()
     TGuardValue<bool> Clearing(bClearingRecords, true);
     const TMap<uint64, FLuauFlowActorEntityRecord> OldRecords = MoveTemp(Entities);
     LookAtObservers.Reset();
-    PendingDestroys.Reset();
     for (const auto& Pair : OldRecords)
     {
         const FLuauFlowActorEntityRecord& Record = Pair.Value;
@@ -301,9 +300,16 @@ void ULuauFlowActorSubsystem::ClearRecords()
 void ULuauFlowActorSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& BootContext)
 {
     ClearRecords();
+    if (!BootContext.RegisterHostCleanup(ELuauFlowHostType::Actor,
+        FOnLuauFlowBeforeDestroyEntity::CreateUObject(this, &ULuauFlowActorSubsystem::BeforeDestroyEntity)))
+    {
+        BootContext.RejectConfiguration(TEXT("LuauFlowActor could not register its entity cleanup callback"));
+        return;
+    }
     if (!BootContext.RegisterHostDispatcher(lf::HostType::Actor, Dispatcher.Get()))
     {
-        UE_LOG(LogLuauFlow, Error, TEXT("LuauFlowActor could not register its Actor dispatcher"));
+        BootContext.RejectConfiguration(TEXT("LuauFlowActor could not register its Actor dispatcher"));
+        return;
     }
 
     const FString ScriptRoot = FPaths::ProjectPluginsDir() / TEXT("LuauFlowActor/Scripts");
@@ -506,12 +512,23 @@ bool ULuauFlowActorSubsystem::DetachVisualComponent(FLuauFlowHandle Handle, ULua
 bool ULuauFlowActorSubsystem::DestroyLogicalEntity(FLuauFlowHandle Handle, uint8 Reason)
 {
     check(IsInGameThread());
-    const FLuauFlowActorEntityRecord* Live = FindLiveRecord(Handle);
+    return FindLiveRecord(Handle) && FlowSubsystem->DestroyEntity(Handle, Reason);
+}
+
+bool ULuauFlowActorSubsystem::BeforeDestroyEntity(FLuauFlowHandle Handle)
+{
+    const FLuauFlowActorEntityRecord* Live = Entities.Find(Handle.GetEntityId());
     if (!Live)
+    {
+        // Native-only entities and a deferred destroy after a debug pause have no binding.
+        return true;
+    }
+    if (Live->bUnbinding || Live->Handle != Handle || !FlowSubsystem)
     {
         return false;
     }
 
+    const uint64 RuntimeId = FlowSubsystem->GetRuntimeId();
     const TSharedPtr<ILuauFlowActorIntentExecutor> Executor = Live->Executor;
     const TWeakObjectPtr<ULuauFlowComponent> Visual = Live->VisualComponent;
     RemoveLookAtObserver(*Live);
@@ -521,6 +538,11 @@ bool ULuauFlowActorSubsystem::DestroyLogicalEntity(FLuauFlowHandle Handle, uint8
         Executor->OnEntityUnbinding(Handle, Visual.Get(/*bEvenIfPendingKill=*/true));
     }
 
+    // A callback may have torn down or replaced the runtime, reusing the same entity id.
+    if (!FlowSubsystem || RuntimeId != FlowSubsystem->GetRuntimeId())
+    {
+        return false;
+    }
     Entities.Remove(Handle.GetEntityId());
     if (ULuauFlowComponent* Component = Visual.Get(/*bEvenIfPendingKill=*/true))
     {
@@ -530,28 +552,7 @@ bool ULuauFlowActorSubsystem::DestroyLogicalEntity(FLuauFlowHandle Handle, uint8
         }
     }
     RefreshLookAtReferences(Handle.GetEntityId());
-
-    if (FlowSubsystem && FlowSubsystem->GetVMState() == ELuauFlowVMState::DebugPaused)
-    {
-        PendingDestroys.Add({Handle, Reason});
-        return true;
-    }
-    return FlowSubsystem && FlowSubsystem->DestroyEntity(Handle, Reason);
-}
-
-void ULuauFlowActorSubsystem::FlushPendingDestroys(const uint8*, uint32, uint32, uint32)
-{
-    if (PendingDestroys.IsEmpty() || !FlowSubsystem || FlowSubsystem->GetVMState() != ELuauFlowVMState::Running)
-    {
-        return;
-    }
-
-    // Outbound dispatch has finished. Despawn notifications enter the next Inbound frame.
-    const TArray<FPendingDestroy> Destroys = MoveTemp(PendingDestroys);
-    for (const FPendingDestroy& Pending : Destroys)
-    {
-        FlowSubsystem->DestroyEntity(Pending.Handle, Pending.Reason);
-    }
+    return true;
 }
 
 ULuauFlowComponent* ULuauFlowActorSubsystem::ResolveComponentByEntityId(uint64 EntityId) const
@@ -610,7 +611,7 @@ bool ULuauFlowActorSubsystem::RegisterMigratedComponent(FLuauFlowHandle Handle, 
 {
     check(IsInGameThread());
     if (bClearingRecords || !FlowSubsystem || Handle.GetHostType() != ELuauFlowHostType::Actor ||
-        PendingDestroys.ContainsByPredicate([Handle](const FPendingDestroy& Pending) { return Pending.Handle == Handle; }) ||
+        FlowSubsystem->IsDestroyPending(Handle.GetEntityId()) ||
         Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle))
     {
         return false;

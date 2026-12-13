@@ -12,6 +12,10 @@
 #include "Misc/ScopeExit.h"
 #include "Templates/UnrealTemplate.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LuauFlowMassActorBridgeSubsystem)
 
 namespace
@@ -57,12 +61,30 @@ ILuauFlowMigrationTarget* FindBridgeActorTarget(UWorld& World, AActor* Actor)
         ? Actor->FindComponentByInterface<ILuauFlowMigrationTarget>() : nullptr;
 }
 
-bool HasUnfinishedAction(const ULuauFlowSubsystem& Flow, FLuauFlowHandle Handle, uint16 Epoch)
+template<typename TTarget>
+bool CanHandoff(FBridgeHandoffPolicy Policy, uint32 Token, bool bHostAction, TTarget& Target)
+{
+    return Policy <= FBridgeHandoffPolicy::Reemit && (!bHostAction ||
+        Policy != FBridgeHandoffPolicy::ContinueExisting || Target.CanAcceptContinuedTicket(Token));
+}
+
+bool NeedsCancellation(const lf::InFlightActionSlot* Slot, uint32 Token)
+{
+    // Rebind drains staging again after the project policy callback. A completion
+    // arriving between the two drains takes precedence over Cancel and Reemit.
+    return Slot && Slot->ActiveToken == Token && !Slot->bCompleted && !Slot->bCancelledByScript;
+}
+
+bool ShouldCancelAfterRebind(const ULuauFlowSubsystem& Flow, FLuauFlowHandle Handle, uint32 Token)
 {
     const lf::Runtime* Runtime = Flow.GetRuntime();
-    const lf::Handle NativeHandle = LuauFlow::FromUE(Handle);
-    const auto* Slot = Runtime ? Runtime->GetHandleRegistry().FindInFlight(NativeHandle) : nullptr;
-    return Slot && Slot->ActiveHandle == NativeHandle && Slot->ActiveEpoch == Epoch && !Slot->bCompleted;
+    return Runtime && NeedsCancellation(Runtime->GetHandleRegistry().FindInFlight(LuauFlow::FromUE(Handle)), Token);
+}
+
+bool HasHostActionToContinue(const ULuauFlowSubsystem& Flow, FLuauFlowHandle Handle)
+{
+    const lf::Runtime* Runtime = Flow.GetRuntime();
+    return Runtime && Runtime->HasHostActionToContinue(LuauFlow::FromUE(Handle));
 }
 }
 
@@ -146,13 +168,12 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
     const uint32 Token = Flow->GetActiveActionToken(PreviousHandle);
     const auto Policy = Token != 0 ? Executor->GetMigrationHandoffPolicy(*Manager, PreviousHandle, MassEntity, Token)
                                    : FBridgeHandoffPolicy::Cancel;
-    if (Policy > FBridgeHandoffPolicy::Reemit ||
-        (Token != 0 && Policy == FBridgeHandoffPolicy::ContinueExisting && !Target->CanAcceptContinuedTicket(Token)))
+    const bool bHostAction = Token != 0 && HasHostActionToContinue(*Flow, PreviousHandle);
+    if (!CanHandoff(Policy, Token, bHostAction, *Target))
     {
         return false;
     }
-    const bool bCancelOldAction = Token != 0 && Policy != FBridgeHandoffPolicy::ContinueExisting &&
-        HasUnfinishedAction(*Flow, PreviousHandle, PreviousEpoch);
+    const bool bCancelOldAction = bHostAction && Policy != FBridgeHandoffPolicy::ContinueExisting;
 
     // Commit before stopping the old task. Its ticket may still be needed if Rebind fails.
     FLuauFlowMigrationResult Result;
@@ -164,7 +185,7 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
     }
 
     Manager->AddTagToEntity(MassEntity, FMassLuauFlowMigratingTag::StaticStruct());
-    if (bCancelOldAction)
+    if (bCancelOldAction && ShouldCancelAfterRebind(*Flow, Result.NewHandle, Token))
     {
         FLuauFlowMassDispatchContext Context{*Manager, Manager->Defer(), nullptr, *Mass, *Flow};
         Executor->CancelAction(Context, PreviousHandle, MassEntity, Token);
@@ -253,13 +274,12 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     }
     const uint32 Token = Flow->GetActiveActionToken(PreviousHandle);
     const auto Policy = Token != 0 ? Source->QueryMigrationHandoffPolicy(Token) : FBridgeHandoffPolicy::Cancel;
-    if (Policy > FBridgeHandoffPolicy::Reemit ||
-        (Token != 0 && Policy == FBridgeHandoffPolicy::ContinueExisting && !Executor->CanAcceptContinuedTicket(Token)))
+    const bool bHostAction = Token != 0 && HasHostActionToContinue(*Flow, PreviousHandle);
+    if (!CanHandoff(Policy, Token, bHostAction, *Executor))
     {
         return false;
     }
-    const bool bCancelOldAction = Token != 0 && Policy != FBridgeHandoffPolicy::ContinueExisting &&
-        HasUnfinishedAction(*Flow, PreviousHandle, PreviousEpoch);
+    const bool bCancelOldAction = bHostAction && Policy != FBridgeHandoffPolicy::ContinueExisting;
 
     FLuauFlowMigrationResult Result;
     if (!Flow->Rebind(PreviousHandle, ELuauFlowHostType::Mass, TargetMassEntity.AsNumber(), Policy, Result.NewHandle,
@@ -269,7 +289,7 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     }
 
     Manager->AddTagToEntity(TargetMassEntity, FMassLuauFlowMigratingTag::StaticStruct());
-    if (bCancelOldAction)
+    if (bCancelOldAction && ShouldCancelAfterRebind(*Flow, Result.NewHandle, Token))
     {
         Source->CancelActiveForMigration(Token);
     }
@@ -303,3 +323,29 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     OutResult = Result;
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowCompletedHandoff, "LuauFlow.Mass.BridgeCompletedHandoff",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLuauFlowCompletedHandoff::RunTest(const FString&)
+{
+    struct FRejectingTarget
+    {
+        int32 Calls = 0;
+        bool CanAcceptContinuedTicket(uint32) { ++Calls; return false; }
+    } Target;
+    constexpr auto Continue = FBridgeHandoffPolicy::ContinueExisting;
+    TestTrue(TEXT("Pending receipt needs no host ticket"), CanHandoff(Continue, 7, false, Target));
+    TestTrue(TEXT("Reemit needs no host ticket"), CanHandoff(FBridgeHandoffPolicy::Reemit, 7, true, Target));
+    TestEqual(TEXT("No capability query without a transfer"), Target.Calls, 0);
+    TestFalse(TEXT("Unfinished transfer still requires acceptance"), CanHandoff(Continue, 7, true, Target));
+    TestEqual(TEXT("Exactly one query"), Target.Calls, 1);
+    lf::InFlightActionSlot Slot;
+    Slot.ActiveToken = 7;
+    TestTrue(TEXT("Cancel an unfinished old task"), NeedsCancellation(&Slot, 7));
+    Slot.bCompleted = true;
+    TestFalse(TEXT("Late staging completion wins"), NeedsCancellation(&Slot, 7));
+    return true;
+}
+#endif

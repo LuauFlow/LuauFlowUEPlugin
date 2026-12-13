@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "LuauFlowMassProcessors.h"
 #include "LuauFlowMassStandardTypes.h"
+#include "LuauFlowMassVAT.h"
 #include "LuauFlowMassSubsystem.h"
 #include "LuauFlowSubsystem.h"
 #include "Mass/EntityFragments.h"
@@ -70,9 +71,6 @@ private:
     std::atomic<bool> bFailed{false};
 };
 
-constexpr int32 VATFloatCount = 4;
-static_assert(sizeof(FLuauFlowMassVATData) == VATFloatCount * sizeof(float));
-
 struct FVATMeshInstance
 {
     FLuauFlowMassVATData VAT;
@@ -83,7 +81,42 @@ struct FVATMeshBatch
 {
     FMassISMCSharedDataMap* MeshData = nullptr;
     TMap<FMassEntityHandle, FVATMeshInstance> Instances;
+    int32 FloatCount = 0;
 };
+}
+
+int32 LuauFlow::MassVAT::PrepareStationaryAdds(FMassISMCSharedData& Shared, int32 RequestedWidth)
+{
+    check(Shared.RequiresExternalInstanceIDTracking() && Shared.GetStaticMeshInstanceCustomFloats().IsEmpty());
+    // Mass removes old IDs first, then keeps only the last add for each absent ID.
+    // Do this before appending VAT. In UE 5.8.3 RemoveUpdatedInstanceIdsAtSwap
+    // otherwise removes just one float per rejected ID, breaking multi-float rows.
+    const auto& Existing = Shared.GetEntityPrimitiveToIdMap();
+    TSet<FMassEntityHandle> Removed;
+    for (const auto Entity : Shared.GetRemoveInstanceIds())
+    {
+        Removed.Add(Entity);
+    }
+    TSet<FMassEntityHandle> Added;
+    Added.Reserve(Shared.GetUpdateInstanceIds().Num());
+    for (int32 Index = Shared.GetUpdateInstanceIds().Num() - 1; Index >= 0; --Index)
+    {
+        const auto Entity = Shared.GetUpdateInstanceIds()[Index];
+        bool bDuplicate = false;
+        Added.Add(Entity, &bDuplicate);
+        if (bDuplicate || (Existing.Find(Entity) && !Removed.Contains(Entity)))
+        {
+            Shared.RemoveUpdatedInstanceIdsAtSwap(Index);
+        }
+    }
+
+    UInstancedStaticMeshComponent& Component = *Shared.GetMutableISMComponent();
+    if (Component.GetNumInstances() == 0 && RequestedWidth > 0 && !Shared.GetUpdateInstanceIds().IsEmpty())
+    {
+        // Mass cannot initialize a static component's width. Never resize live instance data.
+        Component.SetNumCustomDataFloats(RequestedWidth);
+    }
+    return Component.NumCustomDataFloats;
 }
 
 UMassLuauFlowStandardSteerProcessor::UMassLuauFlowStandardSteerProcessor() : Entities(*this)
@@ -329,6 +362,14 @@ void UMassLuauFlowVisualizationProcessor::Execute(FMassEntityManager&, FMassExec
                     {
                         FVATMeshBatch& Batch = MeshBatches.FindOrAdd(Key);
                         Batch.MeshData = Range->ISMCSharedDataPtr;
+                        if (Batch.FloatCount == 0)
+                        {
+                            Batch.FloatCount = Settings.GetVATFloatCount();
+                        }
+                        else if (Batch.FloatCount != Settings.GetVATFloatCount())
+                        {
+                            Batch.FloatCount = INDEX_NONE;
+                        }
                         Batch.Instances.Add(Chunk.GetEntity(It), FVATMeshInstance{VAT});
                     }
                 }
@@ -339,18 +380,38 @@ void UMassLuauFlowVisualizationProcessor::Execute(FMassEntityManager&, FMassExec
     TArray<float> CustomFloats;
     for (auto& [Key, Batch] : MeshBatches)
     {
-        const FMassISMCSharedData* Shared = Batch.MeshData->GetDataForKey(Key);
+        FMassISMCSharedData* Shared = Batch.MeshData->Find(Key);
         UInstancedStaticMeshComponent* Component = Key.ResolveObjectPtr();
         if (!Shared || !IsValid(Component))
         {
             continue;
         }
 
-        // Mass consumes a dense buffer in the transform update order, including shared meshes.
-        const auto Updates = Shared->GetUpdateInstanceIds();
+        const int32 VATFloatCount = Batch.FloatCount;
         if (!ensureMsgf(Shared->GetStaticMeshInstanceCustomFloats().IsEmpty(),
-            TEXT("LuauFlow VAT needs its four custom floats on a Mass ISM without another custom data writer")))
+            TEXT("LuauFlow VAT needs exclusive access to the Mass ISM custom data")))
         {
+            continue;
+        }
+        const bool bStationary = Shared->RequiresExternalInstanceIDTracking();
+        const int32 Width = bStationary && !Shared->GetUpdateInstanceIds().IsEmpty()
+            ? LuauFlow::MassVAT::PrepareStationaryAdds(*Shared, VATFloatCount) : Component->NumCustomDataFloats;
+        const auto Updates = Shared->GetUpdateInstanceIds();
+        FMassLODSignificanceRange MeshRange;
+        MeshRange.ISMCSharedDataPtr = Batch.MeshData;
+        MeshRange.StaticMeshRefs.Add(Key);
+        if (!ensureMsgf(VATFloatCount > 0 && (!bStationary || Width == VATFloatCount || Updates.IsEmpty()),
+            TEXT("Use separate ISMs for incompatible LuauFlow VAT layouts (requested %d, existing %d)"),
+            VATFloatCount, Width))
+        {
+            // A stationary ISM still requires one row per new transform. Supply neutral
+            // rows in its existing format, without reinterpreting or resizing live data.
+            if (bStationary && Width > 0 && !Updates.IsEmpty())
+            {
+                CustomFloats.Reset();
+                CustomFloats.AddZeroed(Updates.Num() * Width);
+                MeshRange.AddBatchedCustomDataFloats(CustomFloats, {});
+            }
             continue;
         }
         if (!Updates.IsEmpty())
@@ -364,11 +425,10 @@ void UMassLuauFlowVisualizationProcessor::Execute(FMassEntityManager&, FMassExec
                     VAT = Instance->VAT;
                     Instance->bQueuedWithTransform = true;
                 }
-                CustomFloats.Append({VAT.RowIndex, VAT.StartTime, VAT.PlayRate, VAT.StateFlags});
+                float Values[5];
+                VAT.WriteFloats(Values);
+                CustomFloats.Append(Values, VATFloatCount);
             }
-            FMassLODSignificanceRange MeshRange;
-            MeshRange.ISMCSharedDataPtr = Batch.MeshData;
-            MeshRange.StaticMeshRefs.Add(Key);
             MeshRange.AddBatchedCustomDataFloats(CustomFloats, {});
         }
 
@@ -382,8 +442,9 @@ void UMassLuauFlowVisualizationProcessor::Execute(FMassEntityManager&, FMassExec
                     !Instance.bQueuedWithTransform && Id && Id->IsValid())
                 {
                     const auto& VAT = Instance.VAT;
-                    const float Values[] = {VAT.RowIndex, VAT.StartTime, VAT.PlayRate, VAT.StateFlags};
-                    Component->SetCustomDataById(*Id, MakeArrayView(Values));
+                    float Values[5];
+                    VAT.WriteFloats(Values);
+                    Component->SetCustomDataById(*Id, MakeArrayView(Values, VATFloatCount));
                 }
             }
         }

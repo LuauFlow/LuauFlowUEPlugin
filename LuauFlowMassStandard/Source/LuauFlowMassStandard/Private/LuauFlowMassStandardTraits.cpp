@@ -46,7 +46,10 @@ FLuauFlowMassVATData FLuauFlowMassVATData::FromState(const FMassLuauFlowSyncedSt
     const uint8 ActionId = State.SyncedState.ActionId;
     const FLuauFlowMassActionTableEntry* Entry = Settings.ActionTable ? Settings.ActionTable->FindAction(ActionId) : nullptr;
     FLuauFlowMassVATData Result;
-    Result.StateFlags = static_cast<float>(State.SyncedState.StateFlags);
+    const uint32 Flags = State.SyncedState.StateFlags;
+    Result.StateFlags = static_cast<float>(Flags);
+    Result.StateFlagsLow = Settings.bUseLegacyVATLayout ? Result.StateFlags : static_cast<float>(Flags & 0xffffu);
+    Result.StateFlagsHigh = Settings.bUseLegacyVATLayout ? 0.0f : static_cast<float>(Flags >> 16);
     Result.RowIndex = static_cast<float>(Entry ? Entry->VATRowIndex : Settings.IdleVATRowIndex);
     if (Entry)
     {
@@ -83,6 +86,7 @@ void UMassLuauFlowPresentationTrait::BuildTemplate(FMassEntityTemplateBuildConte
     FMassLuauFlowPresentationSettings Settings;
     Settings.ActionTable = ActionTable;
     Settings.IdleVATRowIndex = IdleVATRowIndex;
+    Settings.bUseLegacyVATLayout = bUseLegacyVATLayout;
     BuildContext.AddConstSharedFragment(Manager.GetOrCreateConstSharedFragment(Settings));
 
     if (bEnableBubbleReplication)

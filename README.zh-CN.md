@@ -3,64 +3,45 @@
 [English](./README.md) | **简体中文**
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8%20(5.4--5.8)-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8.3-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 [![Platform](https://img.shields.io/badge/Platform-Win64-0078D6.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 
-> **[LuauFlow](https://github.com/LuauFlow/LuauFlow) 的模块化 Unreal Engine 插件套件 — 面向 Actor、Mass ECS 与 GAS 的高性能 Luau ↔ C++ 二进制通信协议与实体行为驱动接入层。**
+[LuauFlow](https://github.com/LuauFlow/LuauFlow) 在 Luau 中编排实体行为。UE 插件把脚本意图分发给 Actor、Mass 或 GAS 宿主，项目执行器负责移动、寻路、动画等实际动作并提交回执。本仓库提供六个插件的源码、插件协议和自动化测试。示例工程、核心源码副本和预编译库不随仓库分发。
 
-本仓库提供轻量化的 UE 插件桥接源码，搭配引擎无关的 **[LuauFlow 通用核心仓库](https://github.com/LuauFlow/LuauFlow)**（`BuildLuau.py` + `SyncToUE.py`）协同使用，保持核心升级与 UE 工程完全解耦。
+**升级提示**　请先同步配套的 LuauFlow Core 并重新编译。使用 Mass VAT 的项目还需检查材质，默认布局已从 4 个 float 改为 5 个。
 
----
+## 选择插件
 
-## 插件套件总览
+| 插件 | 用途 | 直接插件依赖 |
+| --- | --- | --- |
+| [LuauFlowCore](./LuauFlowCore) | 必选。`ULuauFlowSubsystem` 管理 Runtime、唯一逻辑帧驱动、Virtual 脚本绑定、只读查询和数值公式。`LuauFlowEditor` 提供热重载、调试和类型导出 | 无额外插件 |
+| [LuauFlowActor](./LuauFlowActor) | `ULuauFlowComponent` 绑定 Actor，通过 `ILuauFlowActorIntentExecutor` 执行意图，可选同步表现状态 | LuauFlowCore |
+| [LuauFlowActorGAS](./LuauFlowActorGAS) | Ability Task、Gameplay Effect、TargetData、SetByCaller 和同步公式 | LuauFlowCore、LuauFlowActor、GameplayAbilities |
+| [LuauFlowMass](./LuauFlowMass) | `UMassLuauFlowTrait`、实体绑定、Fragment 访问声明、批量分发和多线程回执暂存 | LuauFlowCore、MassGameplay |
+| [LuauFlowMassStandard](./LuauFlowMassStandard) | 标准移动、VAT 表现和每客户端 Replication Bubble | LuauFlowCore、LuauFlowMass、MassGameplay、MassAI |
+| [LuauFlowMassActorBridge](./LuauFlowMassActorBridge) | 通过 `ILuauFlowMigrationTarget` 在 Actor 与 Mass 间迁移，保留 48 位 `EntityId` 和黑板，无需链接 LuauFlowActor | LuauFlowCore、LuauFlowMass、MassGameplay |
 
-所有独立可选扩展插件均显式设置 `"EnabledByDefault": false`，未勾选时完全不参与 UBT 编译：
+其余五个插件均设为 `EnabledByDefault: false`，按需启用。`LuauFlowEditor` 仅编入 Editor，不进入 Game、Client 或 Dedicated Server。
 
-| 插件 | 定位与职责 | `EnabledByDefault` | 主要依赖 |
-| --- | --- | --- | --- |
-| **`LuauFlowCore`** | **必选底座。** 薄 UE WorldSubsystem 桥接（`ULuauFlowSubsystem`）、独占 `StepDriver` 凭据、共享 Virtual 脚本绑定（`ULuauFlowScriptBinding` 与组合 Virtual 路由，供 `UWorldSubsystem` / `UGameplayAbility` 宿主使用）、`OnRuntimeUnavailableDelegate`、可选受限同步数值公式转发、只读查询 `LF.query.*`、`ILuauFlowMigrationTarget`，以及仅限编辑器的 `LuauFlowEditor`（依赖图原子热重载、Visual Logger、`luau-lsp` 类型导出、VSCode TCP DAP、`.luauc` 纯字节码打包） | `true`（默认） | 仅依赖 UE Core（零 AIModule / GAS / Mass*） |
-| **`LuauFlowActor`** | 按需启用的最小 Object/Actor 宿主绑定（`ULuauFlowComponent`、`ILuauFlowActorIntentExecutor`、可选 16 字节 `SyncedState` 表现镜像） | `false` | `LuauFlowCore` |
-| **`LuauFlowActorGAS`** | 按需启用的 Gameplay Ability System 桥接（`ULuauFlowGASSubsystem`、`UAbilityTask_RunLuauScript`、支持 `oneof` 实体/TargetData 槽与 `SetByCaller` map 的 `ApplyEffectToTarget`、同步 Luau 公式结算 `ULuauFlowGameplayEffectExecutionCalculation`、`ActorGAS.buffer.yaml`） | `false` | `LuauFlowCore`、`LuauFlowActor`、`GameplayAbilities` |
-| **`LuauFlowMass`** | 按需启用的最小 Mass ECS 绑定（`UMassLuauFlowTrait`、`ILuauFlowMassIntentExecutor`、线程安全 `InboundStaging`、冻结 Fragment 权限注册表） | `false` | `LuauFlowCore`、`MassGameplay` |
-| **`LuauFlowMassStandard`** | 按需启用的标准 UE Mass 移动、VAT 渲染与每客户端 Replication Bubble | `false` | `LuauFlowCore`、`LuauFlowMass`、`MassGameplay`、`MassAI` |
-| **`LuauFlowMassActorBridge`** | 按需启用的 Actor ↔ Mass 无损重绑交接，保留 48 位 `EntityId` 与黑板状态（零链接依赖 `LuauFlowActor`） | `false` | `LuauFlowCore`、`LuauFlowMass`、`MassGameplay` |
+## 接入 UE 5.8.3 / Win64
 
-> `LuauFlowEditor` 严格限定为 `Editor` Target，绝不会编入 Game / Client / Dedicated Server 构建产物。
-
----
-
-## 安装与接入步骤（UE 5.8 / Win64）
-
-本仓库为轻量源码版（不含预编译第三方 `.lib` 与重复的核心源码副本），拉取后按以下两步即可完成接入：
-
-### 1. 拉取两个仓库
-
-将本仓库克隆至你的 UE 工程 `Plugins/` 目录（或仅复制所需插件目录），并在同级拉取 `LuauFlow` 通用核心仓库：
+使用 C++ 工程，准备好 UE 的 MSVC 工具链、Git、Python 3.12+ 和 CMake 3.28+。5.4～5.8 是兼容目标，本次验证环境为 UE 5.8.3 Win64。当前插件依赖 [Core `c5cd466`](https://github.com/LuauFlow/LuauFlow/commit/c5cd4666bfd15b4e5399d2b9d97c05927b042ba0) 引入的 `lf::Runtime::HasHostActionToContinue`。下列命令在 UE 工程根目录的 PowerShell 中运行，假定 `Plugins` 不存在或为空。已有其他插件时，先将本仓库克隆到工程外，再把需要的插件目录及依赖放入 `Plugins`。
 
 ```powershell
-# 在你的 UE 工程根目录
-git clone https://github.com/LuauFlow/LuauFlowUEPlugin Plugins
-
-# 拉取配套的 LuauFlow 通用核心仓库
-git clone https://github.com/LuauFlow/LuauFlow ../LuauFlow
+git clone https://github.com/LuauFlow/LuauFlowUEPlugin.git Plugins
+git clone https://github.com/LuauFlow/LuauFlow.git ../LuauFlow
+$plugin = (Resolve-Path ./Plugins/LuauFlowCore).Path
+python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 ```
 
-### 2. 编译预编译 Luau 并同步核心至 `LuauFlowCore`
+`--build-luau` 调用 `BuildLuau.py` 编译锁定的 Luau 0.748。默认使用 Windows 目录联接同步核心头文件、源码和脚本。更新两个仓库后，关闭编辑器，重新执行同步命令并编译项目的 Editor 和运行目标。若 Luau 版本和工具链未变，后续同步可省略 `--build-luau`。
 
-在 `LuauFlow` 通用核心仓库根目录执行：
+- CI 可使用 `--copy --clean`，在全新环境加上 `--build-luau`。
+- 独立分发时，在 Core 仓库执行 `cmake -S . -B build` 和 `cmake --build build --config Release --target LuauFlowCompiler`。回到项目根目录，执行 `python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --bundle`。此模式要求已安装 Win64 静态库，并额外复制协议、生成器和字节码编译器。
 
-```powershell
-# 1. 编译预编译 Luau 0.748 静态库（含 LUA_USE_LONGJMP=1 与异常隔离桥接）
-python Tools/BuildLuau.py --output "<YourUEProject>/Plugins/LuauFlowCore/Source/LuauThirdParty/Win64"
+按上述同级目录放置仓库时，编辑器的 **Generate** 和 **Validate** 菜单需要 `--bundle` 提供的生成器。使用联接或复制模式时，在工程根目录执行 `python ../LuauFlow/Tools/LuauFlowBufferGen.py --scan ../LuauFlow/Protocols --scan . --check` 校验协议，去掉 `--check` 即可生成。字节码打包使用 [CompileScripts.py](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/CompileScripts.py) 和 `LuauFlowCompiler`。
 
-# 2a. 开发模式（自动创建 Windows Junction 联接指向 LuauFlow/include、src 与 Scripts）
-python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore"
-
-# 2b. 或独立打包模式（实体复制核心源码、协议、生成器与字节码编译器，适合独立分发或 Fab 打包）
-python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundle
-```
-
-### 3. 在 `.uproject` 中启用所需插件
+将需要的条目合并到 `.uproject` 的 `Plugins` 数组中。最小 Actor 项目可使用以下配置。
 
 ```json
 {
@@ -71,13 +52,28 @@ python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundl
 }
 ```
 
-仅在项目实际需要时启用 `LuauFlowMass`、`LuauFlowActorGAS`、`LuauFlowMassStandard` 或 `LuauFlowMassActorBridge`。
+## 升级现有项目
 
----
+### Actor 销毁与迁移
+
+- `DestroyLogicalEntity` 和 `ULuauFlowSubsystem::DestroyEntity` 走同一条解绑路径。项目可在 Boot 时用 `RegisterBeforeDestroyEntity` 注册 Guard。返回 `false` 会保留原绑定。Guard 的弱引用失效后不再拦截销毁。Actor 插件通过 `RegisterHostCleanup` 独立注册清理逻辑。
+- 在 `OnEntityUnbinding` 中撤销任务和委托。不要在这里推进逻辑帧或恢复调试器。调试暂停期间有 Guard 时延迟到恢复后再判断，无 Guard 时立即释放本地绑定。Fault 或 Reset 会清理剩余绑定。`ExternalCommandOnly` 下回收本地表现壳不销毁权威实体。
+- Actor ↔ Mass 迁移先排空回执。已接收的终态保留给 Luau，不要求目标接票。只有需要 `ContinueExisting` 的在途宿主动作才检查接票能力。执行器只使用刚签发的不可变 Ticket，不能复用已取消的票据。
+
+### Mass VAT 材质
+
+`UMassLuauFlowPresentationTrait` 默认使用五个 Per Instance Custom Data 通道，索引从 0 开始。
+
+| 通道 | 0 | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- | --- |
+| 默认 | RowIndex | StartTime | PlayRate | StateFlags 低 16 位 | StateFlags 高 16 位 |
+| `bUseLegacyVATLayout = true` | RowIndex | StartTime | PlayRate | StateFlags 数值 | 不使用 |
+
+**旧四通道材质需要显式启用兼容模式**，或同步升级材质。旧布局仅能保证 0 到 2²⁴ 的所有整数都精确。新布局在材质中用整数运算 `uint(Low) | (uint(High) << 16)` 还原状态位，避免再转成一个 float。
+
+同一 ISM 组件只使用一种布局，VAT 独占自定义数据写入。切换布局请拆分组件，或先清空实例并等一次可视化更新完成。对使用外部 ID 跟踪的静态 ISM，同一帧移除全部旧实例再添加新实例时仍按原宽度处理。布局冲突时新增行填零，原有宽度为零时跳过写入。
 
 ## Watchdog 与 PIE 加载诊断
-
-升级插件时请同时更新 [LuauFlow 内核](https://github.com/LuauFlow/LuauFlow)，按上文重新同步并编译。插件使用了新的 C++ 配置字段和加载统计接口。
 
 开发环境默认给 Boot 2000 ms、热重载准备 1000 ms、常规帧 50 ms。首帧默认继承常规帧预算。若项目集中生成大量 Mass 实体，可在进入 PIE 前执行以下命令，单独放宽首帧预算并记录加载耗时。
 
@@ -92,12 +88,10 @@ luauflow.watchdog.LogTimings 1
 
 ## 文档指引
 
-完整的架构说明、Luau 脚本编写、自定义 Buffer 协议生成、UE 接入与编辑器工具链教程请查阅 **[LuauFlow 用户指南](https://github.com/LuauFlow/LuauFlow)**（位于 `LuauFlow` 仓库的 `UserGuide/README.md`）：
-
-- **03 · 快速开始**：自定义 `*.buffer.yaml` 协议（`schema: 1` 含 `struct`/`oneof`/`repeated`/`map`）、三端代码生成与最小守卫巡逻示例
-- **04 · Luau 脚本编写**：`--!strict` HFSM、池化协程调度器、终态可靠交付、纯数值公式规范与零 GC 最佳实践
-- **05 · Unreal Engine 接入**：`LuauFlowCore`、共享 Virtual `ULuauFlowScriptBinding`、`LuauFlowActor`、`LuauFlowActorGAS`（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑
-- **06 · 高级主题**：C/C++ 嵌入与同步数值求值、联机预设、确定性锁步回放、原子热重载、Visual Logger、DAP 与混合 `.luauc` 打包
+- [快速开始与协议生成](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/03-Getting-Started.md)
+- [Luau 脚本](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/04-Luau-Scripting.md)
+- [UE 接入与宿主选择](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md)
+- [确定性模拟与高级工具](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/06-Advanced-Topics.md)
 
 ---
 

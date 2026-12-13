@@ -99,6 +99,11 @@ struct LUAUFLOWMASSSTANDARD_API FMassLuauFlowPresentationSettings : public FMass
 
     UPROPERTY()
     int32 IdleVATRowIndex = 0;
+
+    UPROPERTY()
+    bool bUseLegacyVATLayout = false;
+
+    int32 GetVATFloatCount() const { return bUseLegacyVATLayout ? 4 : 5; }
 };
 
 struct LUAUFLOWMASSSTANDARD_API FLuauFlowMassVATData
@@ -106,7 +111,20 @@ struct LUAUFLOWMASSSTANDARD_API FLuauFlowMassVATData
     float RowIndex = 0.0f;
     float StartTime = 0.0f;
     float PlayRate = 1.0f;
+    // Source-compatible numeric preview for existing callers. The five-channel writer
+    // never derives either half from this lossy value.
     float StateFlags = 0.0f;
+    float StateFlagsLow = 0.0f;
+    float StateFlagsHigh = 0.0f;
+
+    void WriteFloats(float (&Out)[5]) const
+    {
+        Out[0] = RowIndex;
+        Out[1] = StartTime;
+        Out[2] = PlayRate;
+        Out[3] = StateFlagsLow;
+        Out[4] = StateFlagsHigh;
+    }
 
     static FLuauFlowMassVATData FromState(const FMassLuauFlowSyncedStateFragment& State,
         const FMassLuauFlowActionStateFragment& Action, const FMassLuauFlowPresentationSettings& Settings);

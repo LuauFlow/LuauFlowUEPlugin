@@ -32,16 +32,23 @@ public:
         lf::NumericFormulaHandle& OutHandle, uint32 SafepointBudget = 0);
     bool RegisterHostDispatcher(lf::HostType HostType, lf::IBufferDispatcher* Dispatcher);
     bool RegisterBeforeDestroyEntity(ELuauFlowHostType HostType, FOnLuauFlowBeforeDestroyEntity Callback);
+    // The Actor host installs cleanup separately so a project guard can veto before unbinding.
+    bool RegisterHostCleanup(ELuauFlowHostType HostType, FOnLuauFlowBeforeDestroyEntity Callback);
     bool RegisterRangeDispatcher(uint16 FirstId, uint16 LastId, lf::IBufferDispatcher* Dispatcher);
     bool RegisterQueryProvider(ILuauFlowQueryProvider* Provider);
     bool SetDeterministicSourceValidator(lf::DeterministicScriptValidatorFn Validator, void* UserData);
     const FLuauFlowWorldConfig& GetWorldConfig() const;
+    void RejectConfiguration(const FString& Reason)
+    {
+        if (ConfigurationError.IsEmpty()) { ConfigurationError = Reason; }
+    }
 
 private:
     friend class ULuauFlowSubsystem;
     explicit FLuauFlowRuntimeBootContext(ULuauFlowSubsystem& InSubsystem) : Subsystem(InSubsystem) {}
 
     ULuauFlowSubsystem& Subsystem;
+    FString ConfigurationError;
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowConfigureRuntime, FLuauFlowRuntimeBootContext&);
@@ -142,7 +149,10 @@ public:
     void FaultRuntime(const FString& Reason);
     FLuauFlowHandle CreateEntity(ELuauFlowHostType HostType, lf::NameId Script, uint32 SpawnFlags,
         uint64 HostUserData, uint32 Seed = 0);
+    // During a debug pause hosts with a cleanup callback can queue a request. A project
+    // guard still gets the final decision after resume, before any binding is released.
     bool DestroyEntity(FLuauFlowHandle Handle, uint8 Reason);
+    bool IsDestroyPending(uint64 EntityId) const;
     bool Rebind(FLuauFlowHandle Handle, ELuauFlowHostType NewHost, uint64 NewUserData,
         lf::gen::Core::MigrationHandoffPolicy Policy, FLuauFlowHandle& OutNewHandle, uint16& OutNewEpoch,
         FLuauFlowActionTicket& OutNewTicket, bool& bOutIssuedNewTicket);
@@ -233,6 +243,7 @@ private:
     TArray<FString> PendingReloadModules;
     TDeque<FLuauFlowPendingExternalFrame> PendingExternalFrames;
     TMap<ELuauFlowHostType, FOnLuauFlowBeforeDestroyEntity> BeforeDestroyCallbacks;
+    TMap<ELuauFlowHostType, FOnLuauFlowBeforeDestroyEntity> HostCleanupCallbacks;
     TUniquePtr<FVirtualDispatcher> VirtualDispatcher;
     TOptional<FOnLuauFlowBeforeDestroyEntity> UserBeforeDestroyVirtual;
     lf::IBufferDispatcher* UserVirtualDispatcher = nullptr;
@@ -242,6 +253,7 @@ private:
 
     TSet<uint64> PendingBindingStops;
     TSet<uint64> DestroyingEntities;
+    TArray<TPair<FLuauFlowHandle, uint8>> PausedDestroys;
     ELuauFlowVMState VMState = ELuauFlowVMState::Uninitialized;
     uint32 LastExecutedFrameIndex = 0;
     uint32 LastManualGCRequest = 0;

@@ -353,7 +353,11 @@ HFSM.register(script, HFSM.define({
 
 -- Count the wire receipts as well as their effects on the scheduler. The scheduler
 -- itself drops duplicates, so coroutine results alone cannot detect a double send.
-local expected = { 0, 2, 0, 1, 1, 1, 0, 1, 1, 0 }
+-- Exiting Active revokes token 5. The executor stops the ability on frame 7,
+-- but its acknowledgement cannot resume the abandoned waiter on frame 8.
+-- In contrast, explicit GAS cancellation and EndPlay still have live waiters.
+local expected = { 0, 2, 0, 1, 1, 1, 0, 0, 1, 0 }
+local done = Core.new_ActionDone()
 return {
     schemaHashes = boot.schemaHashes,
     stepLoop = function()
@@ -365,6 +369,11 @@ return {
             for _ = 1, count do
                 local id, size, _, _, payloadOffset = Wire.readMessage(inbound, offset, stop)
                 if id == Core.Id.ActionDone then
+                    assert(Core.read_ActionDone(inbound, payloadOffset, size, done))
+                    assert(done.Token ~= 5, "Revoked token produced a terminal result")
+                    if frame == 4 or frame == 9 then
+                        assert(done.Token == (if frame == 4 then 2 else 6) and done.Result == Core.ActionResult.Cancelled)
+                    end
                     receipts += 1
                 end
                 offset = payloadOffset + size

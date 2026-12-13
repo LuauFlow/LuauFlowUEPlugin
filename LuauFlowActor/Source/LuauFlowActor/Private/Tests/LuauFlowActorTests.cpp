@@ -40,6 +40,7 @@ local Actions = require("@luauflow/actions")
 local HFSM = require("@luauflow/hfsm")
 local Entity = require("@luauflow/entity")
 local Step = require("@luauflow/step")
+local Core = require("@luauflow-gen/Core.buffer.gen")
 local despawns = 0
 Entity.onDespawn(function() despawns += 1 end)
 if LF.query.actorTestPause then
@@ -66,7 +67,11 @@ HFSM.register(LF.name("@actor-test/Movement"), HFSM.define({
                     return
                 end
                 local result = Actions.moveTo(ctx, vector.create(10, 20, 30), 1, 3)
-                assert(LF.requestDespawn(ctx, 10 + result))
+                if ctx.spawnFlags == 5 then
+                    assert(result == Core.ActionResult.Cancelled)
+                else
+                    assert(LF.requestDespawn(ctx, 10 + result))
+                end
             end,
         },
     },
@@ -279,6 +284,15 @@ public:
     void OnEntityUnbinding(FLuauFlowHandle Handle, ULuauFlowComponent* Component) override
     {
         ++Unbindings;
+        if (DuringUnbinding)
+        {
+            DuringUnbinding();
+        }
+        if (bAttemptRecursiveDestroy)
+        {
+            bAttemptRecursiveDestroy = false;
+            bRecursiveDestroySucceeded = Flow.DestroyEntity(Handle, 0);
+        }
         bUnboundBeforeDestroy = LuauFlow::ResolveHandle(Flow, Handle.GetEntityId()).Handle.Raw == Handle.Raw;
         bUnboundWithVisual = Component != nullptr;
     }
@@ -297,6 +311,9 @@ public:
     uint8 SpeedMode = 0;
     int32 Stops = 0;
     int32 Unbindings = 0;
+    TFunction<void()> DuringUnbinding;
+    bool bAttemptRecursiveDestroy = false;
+    bool bRecursiveDestroySucceeded = false;
     lf::BufferStatus StopResult = lf::BufferStatus::Busy;
     bool bSupportsMove = true;
     bool bAcceptMove = true;
@@ -559,6 +576,10 @@ bool FLuauFlowActorPausedDespawn::RunTest(const FString&)
         return false;
     }
 
+    Executor->DuringUnbinding = [&]()
+    {
+        TestFalse(TEXT("Unbinding cannot resume a debug step"), World.Flow->ResumeDebugStep());
+    };
     TestTrue(TEXT("Destroy the Actor while paused"), Component->GetOwner()->Destroy());
     TestEqual(TEXT("Executor unbinds synchronously once"), Executor->Unbindings, 1);
     TestTrue(TEXT("Unbinding sees the visual and the still-live native handle"),
@@ -580,6 +601,244 @@ bool FLuauFlowActorPausedDespawn::RunTest(const FString&)
     TestTrue(TEXT("Deliver the deferred EntityDespawned notification"), World.Driver.Step());
     TestEqual(TEXT("Luau observes exactly one despawn"), Observer->Requests, TArray<uint8>{31});
     TestEqual(TEXT("Resume did not unbind the executor again"), Executor->Unbindings, 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorPausedGuard, "LuauFlow.Actor.PausedDestroyGuard", ActorTestFlags)
+
+bool FLuauFlowActorPausedGuard::RunTest(const FString&)
+{
+    const FActorTestScript Script(MovementScript);
+    bool bPauseOnce = true;
+    bool bAllow = false;
+    TFunction<void(FLuauFlowHandle)> OnGuard;
+    FActorTestWorld World;
+    World.Flow->OnConfigureRuntimeDelegate.AddLambda([&bAllow, &OnGuard](FLuauFlowRuntimeBootContext& Context)
+    {
+        Context.RegisterBeforeDestroyEntity(ELuauFlowHostType::Actor,
+            FOnLuauFlowBeforeDestroyEntity::CreateLambda([&bAllow, &OnGuard](FLuauFlowHandle Entity)
+            {
+                if (OnGuard) { OnGuard(Entity); }
+                return bAllow;
+            }));
+    });
+    {
+        FTestQueryProvider Query({"actorTestPause", "() -> ()",
+            [](lua_State* State, const FLuauFlowQueryContext& Context, void* UserData)
+            {
+                bool& bShouldPause = *static_cast<bool*>(UserData);
+                if (!bShouldPause)
+                {
+                    return 0;
+                }
+                bShouldPause = false;
+                return Context.BreakDebugStepForTest(State);
+            }, &bPauseOnce, false});
+        if (!TestTrue(TEXT("Register the debugger test query"), World.Actors->RegisterQueryProvider(&Query)))
+        {
+            return false;
+        }
+    }
+    if (!TestTrue(TEXT("Boot runtime"), Script.bSaved && World.Boot(&Script)))
+    {
+        return false;
+    }
+    const auto Executor = MakeShared<FTestExecutor>(*World.Flow);
+    ULuauFlowComponent* Component = World.SpawnComponent();
+    Component->DefaultSpawnFlags = 1;
+    Component->BindIntentExecutor(Executor);
+    FActorTestWorld::StartComponent(*Component);
+    const FLuauFlowHandle Handle = Component->GetHandle();
+    ULuauFlowComponent* Second = World.SpawnComponent();
+    Second->BindIntentExecutor(MakeShared<FTestExecutor>(*World.Flow));
+    FActorTestWorld::StartComponent(*Second);
+    const auto SecondHandle = Second->GetHandle();
+    if (!TestTrue(TEXT("Pause after Luau writes intents"), World.Driver.Step()) ||
+        !TestEqual(TEXT("Frame is debug paused before dispatch"), World.Flow->GetVMState(), ELuauFlowVMState::DebugPaused))
+    {
+        return false;
+    }
+
+    TestTrue(TEXT("Queue guarded destruction"), World.Actors->DestroyLogicalEntity(Handle, 1));
+    TestFalse(TEXT("Duplicate request refused"), World.Actors->DestroyLogicalEntity(Handle, 1));
+    TestTrue(TEXT("No premature cleanup"), Component->GetHandle() == Handle && Executor->Unbindings == 0);
+    TestTrue(TEXT("Queue another actor via runtime"), World.Flow->DestroyEntity(SecondHandle, 1));
+    int32 Attempts = 0;
+    auto TryMigrateSecond = [&]()
+    {
+        ++Attempts;
+        FLuauFlowHandle NewHandle;
+        FLuauFlowActionTicket Ticket;
+        uint16 Epoch = 0;
+        bool bIssued = false;
+        TestFalse(TEXT("No migration while pending"), World.Flow->Rebind(SecondHandle, ELuauFlowHostType::Mass,
+            0, Core::MigrationHandoffPolicy::Cancel, NewHandle, Epoch, Ticket, bIssued));
+        TestFalse(TEXT("No duplicate while pending"), World.Flow->DestroyEntity(SecondHandle, 1));
+    };
+    OnGuard = [&](FLuauFlowHandle Entity) { if (Entity == Handle) { TryMigrateSecond(); } };
+    const auto Hook = World.Flow->OnOutboundReadyDelegate.AddLambda(
+        [&](const uint8*, uint32, uint32, uint32) { TryMigrateSecond(); });
+    TestTrue(TEXT("Resume and run guard"), World.Flow->ResumeDebugStep());
+    World.Flow->OnOutboundReadyDelegate.Remove(Hook);
+    OnGuard = nullptr;
+    TestEqual(TEXT("Both dispatch and the first guard tried migration"), Attempts, 2);
+    TestTrue(TEXT("Veto releases the pending marker"), Second->GetHandle() == SecondHandle &&
+        !World.Flow->IsDestroyPending(SecondHandle.GetEntityId()));
+    TestTrue(TEXT("Veto preserves binding"), Component->GetHandle() == Handle && Executor->Unbindings == 0);
+    bAllow = true;
+    TestTrue(TEXT("Retry allowed"), World.Flow->DestroyEntity(Handle, 1));
+    TestEqual(TEXT("Cleanup once"), Executor->Unbindings, 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorDestroyEntrypoints, "LuauFlow.Actor.DestroyEntrypoints", ActorTestFlags)
+
+bool FLuauFlowActorDestroyEntrypoints::RunTest(const FString&)
+{
+    const FActorTestScript Script(MovementScript);
+    bool bAllow = false;
+    FActorTestWorld World;
+    World.Flow->OnConfigureRuntimeDelegate.AddLambda([&bAllow](FLuauFlowRuntimeBootContext& Context)
+    {
+        Context.RegisterBeforeDestroyEntity(ELuauFlowHostType::Actor,
+            FOnLuauFlowBeforeDestroyEntity::CreateLambda([&bAllow](FLuauFlowHandle) { return bAllow; }));
+    });
+    if (!TestTrue(TEXT("Boot runtime"), Script.bSaved && World.Boot(&Script)))
+    {
+        return false;
+    }
+    ULuauFlowComponent* Component = World.SpawnComponent();
+    const auto Executor = MakeShared<FTestExecutor>(*World.Flow);
+    Component->BindIntentExecutor(Executor);
+    FActorTestWorld::StartComponent(*Component);
+    const FLuauFlowHandle Old = Component->GetHandle();
+    TestFalse(TEXT("Project guard can veto destruction"), World.Flow->DestroyEntity(Old, 0));
+    TestTrue(TEXT("Veto leaves binding intact"), Component->GetHandle() == Old && Executor->Unbindings == 0);
+    bAllow = true;
+    Executor->DuringUnbinding = [&]()
+    {
+        TestFalse(TEXT("Unbinding cannot drive another frame"), World.Driver.Step());
+    };
+    Executor->bAttemptRecursiveDestroy = true;
+    TestTrue(TEXT("Runtime accepts direct destroy"), World.Flow->DestroyEntity(Old, 0));
+    TestFalse(TEXT("Recursive destroy rejected"), Executor->bRecursiveDestroySucceeded);
+    TestTrue(TEXT("Executor sees live handle and visual"), Executor->bUnboundBeforeDestroy && Executor->bUnboundWithVisual);
+    TestFalse(TEXT("Component unbound"), Component->GetHandle().IsValid());
+    TestFalse(TEXT("Duplicate destroy rejected"), World.Flow->DestroyEntity(Old, 0));
+    TestEqual(TEXT("One cleanup"), Executor->Unbindings, 1);
+    Component->BindIntentExecutor(Executor);
+    const FLuauFlowHandle Next = Component->RebindToNewEntity();
+    TestTrue(TEXT("Reused component gets a fresh identity"), Next.IsValid() && Next != Old);
+    TestTrue(TEXT("Actor entrypoint also destroys"), World.Actors->DestroyLogicalEntity(Next, 0));
+    TestEqual(TEXT("One cleanup per lifetime"), Executor->Unbindings, 2);
+    TestFalse(TEXT("No stale component handle"), Component->GetHandle().IsValid());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorExpiredGuard, "LuauFlow.Actor.ExpiredDestroyGuard", ActorTestFlags)
+
+bool FLuauFlowActorExpiredGuard::RunTest(const FString&)
+{
+    const FActorTestScript Script(MovementScript);
+    FActorTestWorld World;
+    UObject* Owner = NewObject<ULuauFlowActorTestComponent>();
+    World.Flow->OnConfigureRuntimeDelegate.AddLambda([Owner](FLuauFlowRuntimeBootContext& Context)
+    {
+        Context.RegisterBeforeDestroyEntity(ELuauFlowHostType::Actor,
+            FOnLuauFlowBeforeDestroyEntity::CreateWeakLambda(Owner, [](FLuauFlowHandle) { return false; }));
+    });
+    if (!TestTrue(TEXT("Boot runtime"), Script.bSaved && World.Boot(&Script)))
+    {
+        return false;
+    }
+    ULuauFlowComponent* Component = World.SpawnComponent();
+    const auto Executor = MakeShared<FTestExecutor>(*World.Flow);
+    Component->BindIntentExecutor(Executor);
+    FActorTestWorld::StartComponent(*Component);
+    const auto Handle = Component->GetHandle();
+    TestFalse(TEXT("Live guard vetoes"), World.Flow->DestroyEntity(Handle, 0));
+    Owner->MarkAsGarbage();
+    TestTrue(TEXT("Expired project guard no longer vetoes"), World.Flow->DestroyEntity(Handle, 0));
+    TestEqual(TEXT("Host cleanup still runs once"), Executor->Unbindings, 1);
+    TestFalse(TEXT("No stale visual"), Component->GetHandle().IsValid());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorUnavailable, "LuauFlow.Actor.RuntimeUnavailable", ActorTestFlags)
+
+bool FLuauFlowActorUnavailable::RunTest(const FString&)
+{
+    const FActorTestScript Script(MovementScript);
+    for (const bool bFault : {false, true})
+    {
+        FActorTestWorld World;
+        if (!TestTrue(TEXT("Boot runtime"), Script.bSaved && World.Boot(&Script)))
+        {
+            return false;
+        }
+        const auto Config = World.Flow->GetWorldConfig();
+        ULuauFlowComponent* Component = World.SpawnComponent();
+        const auto Executor = MakeShared<FTestExecutor>(*World.Flow);
+        Component->BindIntentExecutor(Executor);
+        FActorTestWorld::StartComponent(*Component);
+        if (!TestTrue(TEXT("Start one host action"), World.Driver.Step() && Executor->Tickets.Num() == 1))
+        {
+            return false;
+        }
+        const auto Old = Executor->Tickets[0];
+        if (bFault)
+        {
+            AddExpectedErrorPlain(TEXT("Actor test forced fault"), EAutomationExpectedErrorFlags::Contains);
+            World.Flow->FaultRuntime(TEXT("Actor test forced fault"));
+            TestEqual(TEXT("Fault immediately unbinds"), Executor->Unbindings, 1);
+            TestFalse(TEXT("Fault immediately clears visual"), Component->GetHandle().IsValid());
+        }
+        TestTrue(TEXT("Reset runtime"), World.Flow->ResetRuntime());
+        TestFalse(TEXT("No stale visual"), Component->GetHandle().IsValid());
+        TestTrue(TEXT("Restart world"), World.Flow->BootWithConfig(Config));
+        TestEqual(TEXT("One cleanup across fault, reset and restart"), Executor->Unbindings, 1);
+        TestTrue(TEXT("New runtime refuses old completion"),
+            World.Flow->SubmitActionDone(Old, Core::ActionResult::Succeeded) != lf::BufferStatus::Ok);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorRevokedHandoff, "LuauFlow.Actor.RevokedMigrationTicket", ActorTestFlags)
+
+bool FLuauFlowActorRevokedHandoff::RunTest(const FString&)
+{
+    const FActorTestScript Script(MovementScript);
+    FActorTestWorld World;
+    if (!TestTrue(TEXT("Boot runtime"), Script.bSaved && World.Boot(&Script)))
+    {
+        return false;
+    }
+    const auto Executor = MakeShared<FTestExecutor>(*World.Flow);
+    ULuauFlowComponent* Component = World.SpawnComponent();
+    Component->DefaultSpawnFlags = 5;
+    Component->BindIntentExecutor(Executor);
+    FActorTestWorld::StartComponent(*Component);
+    if (!TestTrue(TEXT("Issue a ticket"), World.Driver.Step() && Executor->Tickets.Num() == 1))
+    {
+        return false;
+    }
+    const auto Old = Executor->Tickets[0];
+    FLuauFlowHandle Intermediate, Final;
+    FLuauFlowActionTicket Ticket;
+    uint16 Epoch = 0;
+    bool bIssued = false;
+    if (!TestTrue(TEXT("Cancel on first migration"), World.Flow->Rebind(Old.GetHandle(), ELuauFlowHostType::Mass,
+            0, Core::MigrationHandoffPolicy::Cancel, Intermediate, Epoch, Ticket, bIssued)) ||
+        !TestFalse(TEXT("No ticket on cancel"), bIssued) ||
+        !TestTrue(TEXT("Luau consumes HostMigrated before the return trip"), World.Driver.Step()))
+    {
+        return false;
+    }
+    TestTrue(TEXT("Migration back succeeds"), World.Flow->Rebind(Intermediate, ELuauFlowHostType::Actor,
+        0, Core::MigrationHandoffPolicy::ContinueExisting, Final, Epoch, Ticket, bIssued));
+    TestFalse(TEXT("Never reissue a revoked ticket"), bIssued);
+    TestTrue(TEXT("No receipt from the original host"),
+        World.Flow->SubmitActionDone(Old, Core::ActionResult::Succeeded) != lf::BufferStatus::Ok);
     return true;
 }
 

@@ -132,7 +132,7 @@ void ULuauFlowMassSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& BootC
     if (!BootContext.RegisterBeforeDestroyEntity(ELuauFlowHostType::Mass,
         FOnLuauFlowBeforeDestroyEntity::CreateUObject(this, &ULuauFlowMassSubsystem::BeforeDestroyEntity)))
     {
-        UE_LOG(LogLuauFlow, Error, TEXT("LuauFlow Mass could not register its entity cleanup callback"));
+        BootContext.RejectConfiguration(TEXT("LuauFlow Mass could not register its entity cleanup callback"));
     }
     if (!BootContext.GetWorldConfig().bDeterministicExecution.GetValue() &&
         !BootContext.RegisterQueryProvider(QueryProvider.Get()))
