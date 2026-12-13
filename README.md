@@ -14,12 +14,12 @@
 
 | Plugin | Role | Direct plugin dependencies |
 | --- | --- | --- |
-| [LuauFlowCore](./LuauFlowCore) | Required. `ULuauFlowSubsystem` manages the runtime, exclusive step driver, Virtual script bindings, read-only queries and numeric formulas. `LuauFlowEditor` provides hot reload, debugging and type export | None |
-| [LuauFlowActor](./LuauFlowActor) | Actor bindings via `ULuauFlowComponent`, intent execution through `ILuauFlowActorIntentExecutor` and optional presentation state | LuauFlowCore |
+| [LuauFlowCore](./LuauFlowCore) | Required. [`ULuauFlowSubsystem`](./LuauFlowCore/Source/LuauFlowRuntime/Public/LuauFlowSubsystem.h) manages the runtime, exclusive step driver, Virtual script bindings, read-only queries and numeric formulas. [`LuauFlowEditor`](./LuauFlowCore/Source/LuauFlowEditor) provides hot reload, debugging and type export | None |
+| [LuauFlowActor](./LuauFlowActor) | Actor bindings via [`ULuauFlowComponent`](./LuauFlowActor/Source/LuauFlowActor/Public/LuauFlowComponent.h), intent execution through [`ILuauFlowActorIntentExecutor`](./LuauFlowActor/Source/LuauFlowActor/Public/LuauFlowActorInterfaces.h) and optional presentation state | LuauFlowCore |
 | [LuauFlowActorGAS](./LuauFlowActorGAS) | Ability Tasks, Gameplay Effects, TargetData, SetByCaller and synchronous formulas | LuauFlowCore, LuauFlowActor, GameplayAbilities |
-| [LuauFlowMass](./LuauFlowMass) | `UMassLuauFlowTrait`, entity bindings, fragment access declarations, batch dispatch and worker receipt staging | LuauFlowCore, MassGameplay |
+| [LuauFlowMass](./LuauFlowMass) | [`UMassLuauFlowTrait`](./LuauFlowMass/Source/LuauFlowMass/Public/LuauFlowMassTrait.h), entity bindings, fragment access declarations, batch dispatch and worker receipt staging | LuauFlowCore, MassGameplay |
 | [LuauFlowMassStandard](./LuauFlowMassStandard) | Standard movement, VAT presentation and per-client replication bubbles | LuauFlowCore, LuauFlowMass, MassGameplay, MassAI |
-| [LuauFlowMassActorBridge](./LuauFlowMassActorBridge) | Actor ↔ Mass handoff through `ILuauFlowMigrationTarget`, preserving the 48-bit `EntityId` and blackboard without linking LuauFlowActor | LuauFlowCore, LuauFlowMass, MassGameplay |
+| [LuauFlowMassActorBridge](./LuauFlowMassActorBridge) | Actor ↔ Mass handoff through [`ILuauFlowMigrationTarget`](./LuauFlowCore/Source/LuauFlowRuntime/Public/LuauFlowMigrationTarget.h), preserving the 48-bit `EntityId` and blackboard without linking LuauFlowActor | LuauFlowCore, LuauFlowMass, MassGameplay |
 
 The five optional plugins set `EnabledByDefault: false`. Enable only the hosts and extensions you use. `LuauFlowEditor` builds for Editor targets only and stays out of Game, Client and Dedicated Server builds.
 
@@ -34,12 +34,12 @@ $plugin = (Resolve-Path ./Plugins/LuauFlowCore).Path
 python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 ```
 
-`--build-luau` runs `BuildLuau.py` for the pinned Luau 0.748 release. The default sync creates Windows junctions for the native headers, sources and scripts. After updating both repositories, close the editor, rerun the sync and rebuild your Editor and runtime targets. Omit `--build-luau` on subsequent syncs if the Luau version and toolchain are unchanged.
+[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) `--build-luau` runs [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) for the pinned [Luau 0.748](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json) release. The default sync creates Windows junctions for the native headers, sources and scripts. After updating both repositories, close the editor, rerun the sync and rebuild your Editor and runtime targets. Omit `--build-luau` on subsequent syncs if the Luau version and toolchain are unchanged.
 
 - For CI, use `--copy --clean` and add `--build-luau` on a fresh machine.
 - For a standalone bundle, run `cmake -S . -B build` and `cmake --build build --config Release --target LuauFlowCompiler` in the Core repository. Then run `python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --bundle` from the project root. This mode requires installed Win64 static libraries and also copies the protocols, generator and bytecode compiler.
 
-With the sibling checkout above, Editor **Generate** and **Validate** need the bundled generator. In junction or copy mode, run `python ../LuauFlow/Tools/LuauFlowBufferGen.py --scan ../LuauFlow/Protocols --scan . --check` from your project root. Omit `--check` to generate files. For bytecode packaging, use [CompileScripts.py](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/CompileScripts.py) with `LuauFlowCompiler`.
+With the sibling checkout above, Editor **Generate** and **Validate** need the [bundled generator](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/LuauFlowBufferGen.py). In junction or copy mode, run `python ../LuauFlow/Tools/LuauFlowBufferGen.py --scan ../LuauFlow/Protocols --scan . --check` from your project root. Omit `--check` to generate files. For bytecode packaging, use [CompileScripts.py](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/CompileScripts.py) with `LuauFlowCompiler`.
 
 Merge the entries you need into the `Plugins` array in your `.uproject` file. A minimal Actor project uses these entries.
 
@@ -62,7 +62,7 @@ Merge the entries you need into the `Plugins` array in your `.uproject` file. A 
 
 ### Mass VAT materials
 
-`UMassLuauFlowPresentationTrait` defaults to five zero-based Per Instance Custom Data channels.
+[`UMassLuauFlowPresentationTrait`](./LuauFlowMassStandard/Source/LuauFlowMassStandard/Public/LuauFlowMassStandardTraits.h) defaults to five zero-based Per Instance Custom Data channels.
 
 | Channel | 0 | 1 | 2 | 3 | 4 |
 | --- | --- | --- | --- | --- | --- |

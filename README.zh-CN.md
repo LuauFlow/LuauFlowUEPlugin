@@ -14,12 +14,12 @@
 
 | 插件 | 用途 | 直接插件依赖 |
 | --- | --- | --- |
-| [LuauFlowCore](./LuauFlowCore) | 必选。`ULuauFlowSubsystem` 管理 Runtime、唯一逻辑帧驱动、Virtual 脚本绑定、只读查询和数值公式。`LuauFlowEditor` 提供热重载、调试和类型导出 | 无额外插件 |
-| [LuauFlowActor](./LuauFlowActor) | `ULuauFlowComponent` 绑定 Actor，通过 `ILuauFlowActorIntentExecutor` 执行意图，可选同步表现状态 | LuauFlowCore |
+| [LuauFlowCore](./LuauFlowCore) | 必选。[`ULuauFlowSubsystem`](./LuauFlowCore/Source/LuauFlowRuntime/Public/LuauFlowSubsystem.h) 管理 Runtime、唯一逻辑帧驱动、Virtual 脚本绑定、只读查询和数值公式。[`LuauFlowEditor`](./LuauFlowCore/Source/LuauFlowEditor) 提供热重载、调试和类型导出 | 无额外插件 |
+| [LuauFlowActor](./LuauFlowActor) | [`ULuauFlowComponent`](./LuauFlowActor/Source/LuauFlowActor/Public/LuauFlowComponent.h) 绑定 Actor，通过 [`ILuauFlowActorIntentExecutor`](./LuauFlowActor/Source/LuauFlowActor/Public/LuauFlowActorInterfaces.h) 执行意图，可选同步表现状态 | LuauFlowCore |
 | [LuauFlowActorGAS](./LuauFlowActorGAS) | Ability Task、Gameplay Effect、TargetData、SetByCaller 和同步公式 | LuauFlowCore、LuauFlowActor、GameplayAbilities |
-| [LuauFlowMass](./LuauFlowMass) | `UMassLuauFlowTrait`、实体绑定、Fragment 访问声明、批量分发和多线程回执暂存 | LuauFlowCore、MassGameplay |
+| [LuauFlowMass](./LuauFlowMass) | [`UMassLuauFlowTrait`](./LuauFlowMass/Source/LuauFlowMass/Public/LuauFlowMassTrait.h)、实体绑定、Fragment 访问声明、批量分发和多线程回执暂存 | LuauFlowCore、MassGameplay |
 | [LuauFlowMassStandard](./LuauFlowMassStandard) | 标准移动、VAT 表现和每客户端 Replication Bubble | LuauFlowCore、LuauFlowMass、MassGameplay、MassAI |
-| [LuauFlowMassActorBridge](./LuauFlowMassActorBridge) | 通过 `ILuauFlowMigrationTarget` 在 Actor 与 Mass 间迁移，保留 48 位 `EntityId` 和黑板，无需链接 LuauFlowActor | LuauFlowCore、LuauFlowMass、MassGameplay |
+| [LuauFlowMassActorBridge](./LuauFlowMassActorBridge) | 通过 [`ILuauFlowMigrationTarget`](./LuauFlowCore/Source/LuauFlowRuntime/Public/LuauFlowMigrationTarget.h) 在 Actor 与 Mass 间迁移，保留 48 位 `EntityId` 和黑板，无需链接 LuauFlowActor | LuauFlowCore、LuauFlowMass、MassGameplay |
 
 其余五个插件均设为 `EnabledByDefault: false`，按需启用。`LuauFlowEditor` 仅编入 Editor，不进入 Game、Client 或 Dedicated Server。
 
@@ -34,12 +34,12 @@ $plugin = (Resolve-Path ./Plugins/LuauFlowCore).Path
 python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 ```
 
-`--build-luau` 调用 `BuildLuau.py` 编译锁定的 Luau 0.748。默认使用 Windows 目录联接同步核心头文件、源码和脚本。更新两个仓库后，关闭编辑器，重新执行同步命令并编译项目的 Editor 和运行目标。若 Luau 版本和工具链未变，后续同步可省略 `--build-luau`。
+[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) 的 `--build-luau` 选项 调用 [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) 编译锁定的 [Luau 0.748](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json)。默认使用 Windows 目录联接同步核心头文件、源码和脚本。更新两个仓库后，关闭编辑器，重新执行同步命令并编译项目的 Editor 和运行目标。若 Luau 版本和工具链未变，后续同步可省略 `--build-luau`。
 
 - CI 可使用 `--copy --clean`，在全新环境加上 `--build-luau`。
 - 独立分发时，在 Core 仓库执行 `cmake -S . -B build` 和 `cmake --build build --config Release --target LuauFlowCompiler`。回到项目根目录，执行 `python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --bundle`。此模式要求已安装 Win64 静态库，并额外复制协议、生成器和字节码编译器。
 
-按上述同级目录放置仓库时，编辑器的 **Generate** 和 **Validate** 菜单需要 `--bundle` 提供的生成器。使用联接或复制模式时，在工程根目录执行 `python ../LuauFlow/Tools/LuauFlowBufferGen.py --scan ../LuauFlow/Protocols --scan . --check` 校验协议，去掉 `--check` 即可生成。字节码打包使用 [CompileScripts.py](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/CompileScripts.py) 和 `LuauFlowCompiler`。
+按上述同级目录放置仓库时，编辑器的 **Generate** 和 **Validate** 菜单需要 `--bundle` 提供的[生成器](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/LuauFlowBufferGen.py)。使用联接或复制模式时，在工程根目录执行 `python ../LuauFlow/Tools/LuauFlowBufferGen.py --scan ../LuauFlow/Protocols --scan . --check` 校验协议，去掉 `--check` 即可生成。字节码打包使用 [CompileScripts.py](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/CompileScripts.py) 和 `LuauFlowCompiler`。
 
 将需要的条目合并到 `.uproject` 的 `Plugins` 数组中。最小 Actor 项目可使用以下配置。
 
@@ -62,7 +62,7 @@ python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 
 ### Mass VAT 材质
 
-`UMassLuauFlowPresentationTrait` 默认使用五个 Per Instance Custom Data 通道，索引从 0 开始。
+[`UMassLuauFlowPresentationTrait`](./LuauFlowMassStandard/Source/LuauFlowMassStandard/Public/LuauFlowMassStandardTraits.h) 默认使用五个 Per Instance Custom Data 通道，索引从 0 开始。
 
 | 通道 | 0 | 1 | 2 | 3 | 4 |
 | --- | --- | --- | --- | --- | --- |
