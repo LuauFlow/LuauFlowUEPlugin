@@ -3,7 +3,7 @@
 [English](./README.md) | **简体中文**
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8.3-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8%2B-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 [![Platform](https://img.shields.io/badge/Platform-Win64-0078D6.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 
 [LuauFlow](https://github.com/LuauFlow/LuauFlow) 在 Luau 中编排实体行为。UE 插件把脚本意图分发给 Actor、Mass 或 GAS 宿主，项目执行器负责移动、寻路、动画等实际动作并提交回执。本仓库提供六个插件的源码、插件协议和自动化测试。示例工程、核心源码副本和预编译库不随仓库分发。
@@ -23,9 +23,9 @@
 
 其余五个插件均设为 `EnabledByDefault: false`，按需启用。`LuauFlowEditor` 仅编入 Editor，不进入 Game、Client 或 Dedicated Server。
 
-## 接入 UE 5.8.3 / Win64
+## 接入 UE 5.8+ / Win64
 
-使用 C++ 工程，准备好 UE 的 MSVC 工具链、Git、Python 3.12+ 和 CMake 3.28+。5.4～5.8 是兼容目标，本次验证环境为 UE 5.8.3 Win64。当前插件依赖 [Core `c5cd466`](https://github.com/LuauFlow/LuauFlow/commit/c5cd4666bfd15b4e5399d2b9d97c05927b042ba0) 引入的 `lf::Runtime::HasHostActionToContinue`。下列命令在 UE 工程根目录的 PowerShell 中运行，假定 `Plugins` 不存在或为空。已有其他插件时，先将本仓库克隆到工程外，再把需要的插件目录及依赖放入 `Plugins`。
+使用 C++ 工程，准备好 UE 的 MSVC 工具链、Git、Python 3.12+ 和 CMake 3.28+。以下步骤适用于 Win64 上的 UE 5.8+。插件也以兼容 UE 5.4～5.7 为目标。当前插件依赖 [Core `c5cd466`](https://github.com/LuauFlow/LuauFlow/commit/c5cd4666bfd15b4e5399d2b9d97c05927b042ba0) 引入的 `lf::Runtime::HasHostActionToContinue`。下列命令在 UE 工程根目录的 PowerShell 中运行，假定 `Plugins` 不存在或为空。已有其他插件时，先将本仓库克隆到工程外，再把需要的插件目录及依赖放入 `Plugins`。
 
 ```powershell
 git clone https://github.com/LuauFlow/LuauFlowUEPlugin.git Plugins

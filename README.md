@@ -3,7 +3,7 @@
 **English** | [简体中文](./README.zh-CN.md)
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8.3-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.8%2B-313131.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 [![Platform](https://img.shields.io/badge/Platform-Win64-0078D6.svg)](./LuauFlowCore/LuauFlowCore.uplugin)
 
 [LuauFlow](https://github.com/LuauFlow/LuauFlow) orchestrates entity behavior in Luau. The Unreal Engine plugins route intents to Actor, Mass and GAS hosts. Project executors handle movement, navigation, animation and other actions, then report the results. This repository ships six source plugins, plugin protocols and automation tests. The sample project, copies of the native core and prebuilt libraries are excluded.
@@ -23,9 +23,9 @@
 
 The five optional plugins set `EnabledByDefault: false`. Enable only the hosts and extensions you use. `LuauFlowEditor` builds for Editor targets only and stays out of Game, Client and Dedicated Server builds.
 
-## Install on UE 5.8.3 / Win64
+## Install on UE 5.8+ / Win64
 
-Use a C++ project with the MSVC toolchain for UE, Git, Python 3.12+ and CMake 3.28+. The compatibility target is UE 5.4–5.8. The verified environment is UE 5.8.3 on Win64. These plugins require `lf::Runtime::HasHostActionToContinue` introduced in [Core `c5cd466`](https://github.com/LuauFlow/LuauFlow/commit/c5cd4666bfd15b4e5399d2b9d97c05927b042ba0). Run the following PowerShell commands from your project root with an empty or absent `Plugins` directory. If you already have plugins, clone this repository outside your project and copy the required plugin directories and their dependencies into `Plugins`.
+Use a C++ project with the MSVC toolchain for UE, Git, Python 3.12+ and CMake 3.28+. These instructions cover UE 5.8+ on Win64. We also target compatibility with UE 5.4–5.7. These plugins require `lf::Runtime::HasHostActionToContinue` introduced in [Core `c5cd466`](https://github.com/LuauFlow/LuauFlow/commit/c5cd4666bfd15b4e5399d2b9d97c05927b042ba0). Run the following PowerShell commands from your project root with an empty or absent `Plugins` directory. If you already have plugins, clone this repository outside your project and copy the required plugin directories and their dependencies into `Plugins`.
 
 ```powershell
 git clone https://github.com/LuauFlow/LuauFlowUEPlugin.git Plugins
