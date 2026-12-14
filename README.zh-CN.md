@@ -34,7 +34,7 @@ $plugin = (Resolve-Path ./Plugins/LuauFlowCore).Path
 python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 ```
 
-[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) 的 `--build-luau` 选项 调用 [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) 编译锁定的 [Luau 0.748](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json)。默认使用 Windows 目录联接同步核心头文件、源码和脚本。更新两个仓库后，关闭编辑器，重新执行同步命令并编译项目的 Editor 和运行目标。若 Luau 版本和工具链未变，后续同步可省略 `--build-luau`。
+[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) 的 `--build-luau` 选项 调用 [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) 编译锁定的 [Luau 0.750](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json)。默认使用 Windows 目录联接同步核心头文件、源码和脚本。更新两个仓库后，关闭编辑器，重新执行同步命令并编译项目的 Editor 和运行目标。若 Luau 版本和工具链未变，后续同步可省略 `--build-luau`。
 
 - CI 可使用 `--copy --clean`，在全新环境加上 `--build-luau`。
 - 独立分发时，在 Core 仓库执行 `cmake -S . -B build` 和 `cmake --build build --config Release --target LuauFlowCompiler`。回到项目根目录，执行 `python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --bundle`。此模式要求已安装 Win64 静态库，并额外复制协议、生成器和字节码编译器。

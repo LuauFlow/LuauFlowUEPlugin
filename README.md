@@ -34,7 +34,7 @@ $plugin = (Resolve-Path ./Plugins/LuauFlowCore).Path
 python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 ```
 
-[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) `--build-luau` runs [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) for the pinned [Luau 0.748](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json) release. The default sync creates Windows junctions for the native headers, sources and scripts. After updating both repositories, close the editor, rerun the sync and rebuild your Editor and runtime targets. Omit `--build-luau` on subsequent syncs if the Luau version and toolchain are unchanged.
+[`SyncToUE.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/SyncToUE.py) `--build-luau` runs [`BuildLuau.py`](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/BuildLuau.py) for the pinned [Luau 0.750](https://github.com/LuauFlow/LuauFlow/blob/main/Tools/luau_version.json) release. The default sync creates Windows junctions for the native headers, sources and scripts. After updating both repositories, close the editor, rerun the sync and rebuild your Editor and runtime targets. Omit `--build-luau` on subsequent syncs if the Luau version and toolchain are unchanged.
 
 - For CI, use `--copy --clean` and add `--build-luau` on a fresh machine.
 - For a standalone bundle, run `cmake -S . -B build` and `cmake --build build --config Release --target LuauFlowCompiler` in the Core repository. Then run `python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --bundle` from the project root. This mode requires installed Win64 static libraries and also copies the protocols, generator and bytecode compiler.
