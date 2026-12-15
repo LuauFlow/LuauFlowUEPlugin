@@ -17,7 +17,9 @@ class LUAUFLOWRUNTIME_API ILuauFlowMigrationTarget
     GENERATED_BODY()
 
 public:
+    virtual uint32 GetMigrationRuntimeKey() const { return 0; }
     // Prepare an unbound receiver for BindMigratedHandle once Rebind commits.
+    virtual bool CanCommitMigrationTarget() const { return true; }
     virtual bool PrepareForMigrationTarget(FLuauFlowHandle IncomingHandle) { return false; }
     virtual bool GetMigrationSourceHandle(FLuauFlowHandle& OutHandle, uint16& OutHostEpoch) const { return false; }
 

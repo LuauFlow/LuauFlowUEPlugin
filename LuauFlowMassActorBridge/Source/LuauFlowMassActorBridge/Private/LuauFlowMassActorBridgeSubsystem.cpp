@@ -123,9 +123,14 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
     TGuardValue<bool> MigrationGuard(bMigrating, true);
 
     UWorld& World = *GetWorld();
-    auto* Flow = World.GetSubsystem<ULuauFlowSubsystem>();
-    auto* Mass = World.GetSubsystem<ULuauFlowMassSubsystem>();
     auto* Manager = BridgeEntityManager(World);
+    const auto* SourceFragment = Manager && Manager->IsEntityActive(MassEntity)
+        ? Manager->GetFragmentDataPtr<FMassLuauFlowFragment>(MassEntity) : nullptr;
+    if (!SourceFragment) return false;
+    const uint32 RuntimeKey = SourceFragment->RuntimeKey;
+    auto* Flow = ULuauFlowSubsystem::Find(&World, RuntimeKey);
+    auto* Mass = ULuauFlowMassSubsystem::Find(&World, RuntimeKey);
+    if (!Flow || SourceFragment->RuntimeId != Flow->GetRuntimeId()) return false;
     const auto* Binding = Flow && Mass && Manager && Flow->GetVMState() == ELuauFlowVMState::Running
         ? FindBridgeSourceBinding(*Flow, *Mass, *Manager, MassEntity) : nullptr;
     if (!Binding)
@@ -149,8 +154,8 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
         }
     };
     ILuauFlowMigrationTarget* Target = FindBridgeActorTarget(World, TargetActor.Get());
-    if (!Target || !Target->PrepareForMigrationTarget(PreviousHandle) ||
-        FindBridgeActorTarget(World, TargetActor.Get()) != Target)
+    if (!Target || Target->GetMigrationRuntimeKey() != RuntimeKey || !Target->PrepareForMigrationTarget(PreviousHandle) ||
+        FindBridgeActorTarget(World, TargetActor.Get()) != Target || Target->GetMigrationRuntimeKey() != RuntimeKey)
     {
         return false;
     }
@@ -169,13 +174,21 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
     const auto Policy = Token != 0 ? Executor->GetMigrationHandoffPolicy(*Manager, PreviousHandle, MassEntity, Token)
                                    : FBridgeHandoffPolicy::Cancel;
     const bool bHostAction = Token != 0 && HasHostActionToContinue(*Flow, PreviousHandle);
-    if (!CanHandoff(Policy, Token, bHostAction, *Target))
+    if (!CanHandoff(Policy, Token, bHostAction, *Target) ||
+        FindBridgeActorTarget(World, TargetActor.Get()) != Target || Target->GetMigrationRuntimeKey() != RuntimeKey ||
+        !Target->CanCommitMigrationTarget() || Flow->GetRuntimeId() != RuntimeId ||
+        BridgeEntityManager(World) != Manager || FindBridgeSourceBinding(*Flow, *Mass, *Manager, MassEntity) != Binding ||
+        Binding->LogicalHandle != PreviousHandle || Binding->HostEpoch != PreviousEpoch)
     {
         return false;
     }
     const bool bCancelOldAction = bHostAction && Policy != FBridgeHandoffPolicy::ContinueExisting;
 
     // Commit before stopping the old task. Its ticket may still be needed if Rebind fails.
+    // Project cancellation and ticket handoff callbacks may request teardown synchronously.
+    // The old generation owns both sides until the last binding operation returns.
+    const auto CommitFence = Flow->OnCheckHostIdle.AddLambda([](bool& bIdle) { bIdle = false; });
+    ON_SCOPE_EXIT { Flow->OnCheckHostIdle.Remove(CommitFence); };
     FLuauFlowMigrationResult Result;
     bRebound = Flow->Rebind(PreviousHandle, ELuauFlowHostType::Actor, 0, Policy, Result.NewHandle, Result.NewEpoch,
         Result.NewTicket, Result.bIssuedNewTicket);
@@ -191,14 +204,20 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateMassToActorInternal(FMassEntityHa
         Executor->CancelAction(Context, PreviousHandle, MassEntity, Token);
     }
 
+    if (Flow->GetRuntimeId() != RuntimeId || Flow->GetVMState() != ELuauFlowVMState::Running) return false;
     if (!Mass->RemoveMigratedBinding(PreviousHandle, MassEntity) ||
-        FindBridgeActorTarget(World, TargetActor.Get()) != Target)
+        FindBridgeActorTarget(World, TargetActor.Get()) != Target || Target->GetMigrationRuntimeKey() != RuntimeKey)
     {
         Flow->FaultRuntime(TEXT("Mass-to-Actor migration host binding failed after Rebind"));
         return false;
     }
     Target->BindMigratedHandle(Result.NewHandle, Result.NewEpoch, Snapshot.IsSet() ? &Snapshot.GetValue() : nullptr);
-    if (Flow->GetVMState() != ELuauFlowVMState::Running)
+    FLuauFlowHandle Installed;
+    uint16 InstalledEpoch = 0;
+    if (Flow->GetVMState() != ELuauFlowVMState::Running || Flow->GetRuntimeId() != RuntimeId ||
+        FindBridgeActorTarget(World, TargetActor.Get()) != Target || Target->GetMigrationRuntimeKey() != RuntimeKey ||
+        !Target->GetMigrationSourceHandle(Installed, InstalledEpoch) || Installed != Result.NewHandle ||
+        InstalledEpoch != Result.NewEpoch)
     {
         return false;
     }
@@ -232,11 +251,15 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     TGuardValue<bool> MigrationGuard(bMigrating, true);
 
     UWorld& World = *GetWorld();
-    auto* Flow = World.GetSubsystem<ULuauFlowSubsystem>();
-    auto* Mass = World.GetSubsystem<ULuauFlowMassSubsystem>();
     auto* Manager = BridgeEntityManager(World);
     const TWeakObjectPtr<AActor> WeakSourceActor = SourceActor;
     auto* Source = FindBridgeActorTarget(World, WeakSourceActor.Get());
+    if (!Source || !Manager || !Manager->IsEntityActive(TargetMassEntity)) return false;
+    const uint32 RuntimeKey = Source->GetMigrationRuntimeKey();
+    const auto* Config = Manager->GetConstSharedFragmentDataPtr<FMassLuauFlowConfigSharedFragment>(TargetMassEntity);
+    if ((Config ? Config->RuntimeKey : 0u) != RuntimeKey) return false;
+    auto* Flow = ULuauFlowSubsystem::Find(&World, RuntimeKey);
+    auto* Mass = ULuauFlowMassSubsystem::Find(&World, RuntimeKey);
     FLuauFlowHandle PreviousHandle;
     uint16 PreviousEpoch = 0;
     if (!Flow || !Mass || !Manager || Flow->GetVMState() != ELuauFlowVMState::Running ||
@@ -275,12 +298,22 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     const uint32 Token = Flow->GetActiveActionToken(PreviousHandle);
     const auto Policy = Token != 0 ? Source->QueryMigrationHandoffPolicy(Token) : FBridgeHandoffPolicy::Cancel;
     const bool bHostAction = Token != 0 && HasHostActionToContinue(*Flow, PreviousHandle);
-    if (!CanHandoff(Policy, Token, bHostAction, *Executor))
+    if (!CanHandoff(Policy, Token, bHostAction, *Executor) || Flow->GetRuntimeId() != RuntimeId ||
+        FindBridgeActorTarget(World, WeakSourceActor.Get()) != Source || Source->GetMigrationRuntimeKey() != RuntimeKey ||
+        !Source->GetMigrationSourceHandle(CurrentHandle, CurrentEpoch) || CurrentHandle != PreviousHandle ||
+        CurrentEpoch != PreviousEpoch || BridgeEntityManager(World) != Manager || !Manager->IsEntityActive(TargetMassEntity))
+        return false;
+    const auto* CurrentConfig = Manager->GetConstSharedFragmentDataPtr<FMassLuauFlowConfigSharedFragment>(TargetMassEntity);
+    if ((CurrentConfig ? CurrentConfig->RuntimeKey : 0u) != RuntimeKey)
     {
         return false;
     }
     const bool bCancelOldAction = bHostAction && Policy != FBridgeHandoffPolicy::ContinueExisting;
 
+    // Project cancellation and ticket handoff callbacks may request teardown synchronously.
+    // The old generation owns both sides until the last binding operation returns.
+    const auto CommitFence = Flow->OnCheckHostIdle.AddLambda([](bool& bIdle) { bIdle = false; });
+    ON_SCOPE_EXIT { Flow->OnCheckHostIdle.Remove(CommitFence); };
     FLuauFlowMigrationResult Result;
     if (!Flow->Rebind(PreviousHandle, ELuauFlowHostType::Mass, TargetMassEntity.AsNumber(), Policy, Result.NewHandle,
         Result.NewEpoch, Result.NewTicket, Result.bIssuedNewTicket))
@@ -293,7 +326,8 @@ bool ULuauFlowMassActorBridgeSubsystem::MigrateActorToMass(AActor* SourceActor, 
     {
         Source->CancelActiveForMigration(Token);
     }
-    if (FindBridgeActorTarget(World, WeakSourceActor.Get()) != Source)
+    if (Flow->GetRuntimeId() != RuntimeId || Flow->GetVMState() != ELuauFlowVMState::Running) return false;
+    if (FindBridgeActorTarget(World, WeakSourceActor.Get()) != Source || Source->GetMigrationRuntimeKey() != RuntimeKey)
     {
         Flow->FaultRuntime(TEXT("Source Actor became unavailable during migration"));
         return false;

@@ -42,6 +42,16 @@ public:
     bool ShouldCreateSubsystem(UObject* Outer) const override;
     void Initialize(FSubsystemCollectionBase& Collection) override;
     void Deinitialize() override;
+    static ULuauFlowGASSubsystem* Find(const UWorld* World, uint32 Key);
+    uint32 GetRuntimeKey() const { return InstanceKey; }
+private:
+    void AttachInstance();
+    void AddInstance(ULuauFlowSubsystem& RuntimeContext);
+    void RemoveInstance(ULuauFlowSubsystem& RuntimeContext);
+    UPROPERTY(Transient)
+    TMap<uint32, TObjectPtr<ULuauFlowGASSubsystem>> Instances;
+    uint32 InstanceKey = 0;
+public:
 
     // Set before boot when a project entry module loads the GAS boot script.
     void SetEnabledForWorld(bool bEnabled);
@@ -128,5 +138,7 @@ private:
     FDelegateHandle CancelDelegate;
     FDelegateHandle PostGarbageCollectDelegate;
     bool bEnableForWorld = false;
+    bool bDrainingCompletions = false;
+    bool bClearAfterDrain = false;
     bool bRegistered = false;
 };

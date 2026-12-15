@@ -20,6 +20,13 @@ class LUAUFLOWACTOR_API ULuauFlowComponent : public UActorComponent, public ILua
 
 public:
     ULuauFlowComponent();
+    // Prefer the unique live binding. Unbound siblings cannot override an active host.
+    static bool ResolveOwnerBinding(const AActor* Actor, ULuauFlowComponent*& Out);
+
+    UPROPERTY(EditAnywhere, Category = "LuauFlow")
+    uint32 RuntimeKey = 0;
+    uint32 GetBindingRuntimeKey() const { return Handle.IsValid() ? BoundRuntimeKey : RuntimeKey; }
+    uint32 GetMigrationRuntimeKey() const override { return GetBindingRuntimeKey(); }
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "LuauFlow")
     FString ScriptModule;
@@ -70,6 +77,7 @@ public:
     // Call when a project retains the visual shell across a relevancy loss.
     void NotifyBecameIrrelevant();
 
+    bool CanCommitMigrationTarget() const override;
     bool PrepareForMigrationTarget(FLuauFlowHandle IncomingHandle) override;
     bool GetMigrationSourceHandle(FLuauFlowHandle& OutHandle, uint16& OutHostEpoch) const override;
     void BindMigratedHandle(FLuauFlowHandle ExistingHandle, uint16 NewHostEpoch,
@@ -103,6 +111,7 @@ private:
     FLuauFlowHandle Handle;
     uint16 HostEpoch = 0;
     TSharedPtr<ILuauFlowActorIntentExecutor> BoundExecutor;
+    uint32 BoundRuntimeKey = 0;
     bool bDetachedForMigration = false;
     bool bHasAppliedInitialRep = false;
     uint8 LastAppliedActionId = 0;

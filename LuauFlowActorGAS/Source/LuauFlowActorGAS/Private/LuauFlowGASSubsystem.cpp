@@ -179,6 +179,41 @@ void ULuauFlowGASSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     Flow = Collection.InitializeDependency<ULuauFlowSubsystem>();
     Actors = Collection.InitializeDependency<ULuauFlowActorSubsystem>();
+    if (!Flow) return;
+    Flow->OnInstanceAdded.AddUObject(this, &ULuauFlowGASSubsystem::AddInstance);
+    Flow->OnInstanceRemoving.AddUObject(this, &ULuauFlowGASSubsystem::RemoveInstance);
+    AttachInstance();
+}
+
+ULuauFlowGASSubsystem* ULuauFlowGASSubsystem::Find(const UWorld* World, uint32 Key)
+{
+    auto* Root = World ? World->GetSubsystem<ULuauFlowGASSubsystem>() : nullptr;
+    if (!Root || !Key) return Root;
+    return Root->Instances.FindRef(Key).Get();
+}
+
+void ULuauFlowGASSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    const uint32 Key = RuntimeContext.GetRuntimeKey();
+    if (!Key || Instances.Contains(Key)) return;
+    auto* Child = NewObject<ULuauFlowGASSubsystem>(GetWorld(), NAME_None, RF_Transient);
+    Child->InstanceKey = Key;
+    Child->Flow = &RuntimeContext;
+    // Multicast delegates need not notify the Actor adapter before GAS.
+    Child->Actors = Actors->EnsureInstance(RuntimeContext);
+    if (!Child->Actors) return;
+    Instances.Add(Key, Child);
+    Child->AttachInstance();
+}
+
+void ULuauFlowGASSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    TObjectPtr<ULuauFlowGASSubsystem> Child;
+    if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
+}
+
+void ULuauFlowGASSubsystem::AttachInstance()
+{
     Dispatcher = MakeUnique<FLuauFlowGASDispatcher>(*this);
     ConfigureDelegate = Flow->OnConfigureRuntimeDelegate.AddUObject(this, &ULuauFlowGASSubsystem::ConfigureRuntime);
     RuntimeResetDelegate = Flow->OnRuntimeResetDelegate.AddUObject(this, &ULuauFlowGASSubsystem::InvalidateExecutionFormulas);
@@ -191,6 +226,13 @@ void ULuauFlowGASSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void ULuauFlowGASSubsystem::Deinitialize()
 {
+    if (!InstanceKey && Flow)
+    {
+        Flow->OnInstanceAdded.RemoveAll(this);
+        Flow->OnInstanceRemoving.RemoveAll(this);
+        for (auto& Pair : Instances) Pair.Value->Deinitialize();
+        Instances.Reset();
+    }
     Flow->OnConfigureRuntimeDelegate.Remove(ConfigureDelegate);
     Flow->OnRuntimeResetDelegate.Remove(RuntimeResetDelegate);
     Flow->OnRuntimeUnavailableDelegate.Remove(RuntimeUnavailableDelegate);
@@ -202,7 +244,7 @@ void ULuauFlowGASSubsystem::Deinitialize()
     ExecutionCalculations.Reset();
     Actors = nullptr;
     Flow = nullptr;
-    Super::Deinitialize();
+    if (!InstanceKey) Super::Deinitialize();
 }
 
 void ULuauFlowGASSubsystem::SetEnabledForWorld(bool bEnabled)
@@ -231,6 +273,8 @@ void ULuauFlowGASSubsystem::InvalidateExecutionFormulas()
 void ULuauFlowGASSubsystem::OnRuntimeUnavailable(uint64, ELuauFlowRuntimeUnavailableReason)
 {
     InvalidateExecutionFormulas();
+    if (bDrainingCompletions) bClearAfterDrain = true;
+    else ClearBridges();
 }
 
 lf::NumericFormulaHandle ULuauFlowGASSubsystem::FindExecutionFormula(
@@ -568,6 +612,7 @@ void ULuauFlowGASSubsystem::OnOutboundReady(const uint8*, uint32, uint32, uint32
         return;
     }
 
+    bDrainingCompletions = true;
     PendingCompletions.RemoveAll([this](const FPendingCompletion& Completion)
     {
         // Runtime discards expired or already completed tickets.
@@ -575,6 +620,13 @@ void ULuauFlowGASSubsystem::OnOutboundReady(const uint8*, uint32, uint32, uint32
             Flow->GetVMState() != ELuauFlowVMState::Running;
     });
 
+    bDrainingCompletions = false;
+    if (bClearAfterDrain)
+    {
+        bClearAfterDrain = false;
+        ClearBridges();
+        return;
+    }
     // Actor exposes no binding delegate. Reconcile at the logical frame boundary.
     BridgeSnapshot.Reset();
     for (auto It = Bridges.CreateIterator(); It; ++It)
@@ -594,6 +646,7 @@ void ULuauFlowGASSubsystem::OnOutboundReady(const uint8*, uint32, uint32, uint32
     }
     for (const auto& WeakBridge : BridgeSnapshot)
     {
+        if (!IsRunning()) break;
         if (ULuauFlowGASBridge* Bridge = WeakBridge.Get())
         {
             SynchronizeBinding(*Bridge);

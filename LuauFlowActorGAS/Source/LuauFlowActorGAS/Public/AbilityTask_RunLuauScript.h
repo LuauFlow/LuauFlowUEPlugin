@@ -27,6 +27,9 @@ struct LUAUFLOWACTORGAS_API FLuauFlowAbilityScriptParams
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LuauFlow")
     FString ScriptModule;
 
+    UPROPERTY(EditAnywhere, Category = "LuauFlow")
+    uint32 RuntimeKey = 0;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LuauFlow")
     FGameplayTag ParamTag;
 
@@ -90,6 +93,7 @@ protected:
 
 private:
     friend class FLuauFlowAbilityScriptExecutor;
+    uint32 InstanceKey = 0;
     struct FLuauFlowTargetSlot
     {
         TWeakObjectPtr<AActor> TargetActor;
@@ -101,6 +105,9 @@ private:
         FHitResult CachedHitResult;
     };
 
+    FLuauFlowTargetSlot SourceBinding;
+    TWeakObjectPtr<UAbilitySystemComponent> SourceASC;
+    bool IsSourceCurrent() const;
     void FlattenTargetData(const UWorld& World, uint64 RuntimeId);
     bool ApplyEffectToTarget(const lf::MessageView& Message, const FLuauFlowActionTicket& Ticket);
     bool PostStarted(ULuauFlowSubsystem& Flow);

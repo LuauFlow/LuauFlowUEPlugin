@@ -15,6 +15,16 @@ class FLuauFlowStepTickFunction;
 class ULuauFlowSubsystem;
 struct FTickFunction;
 
+using FLuauFlowRuntimeKey = uint32;
+using FLuauFlowRuntimePolicy = lf::RuntimePolicy;
+using FLuauFlowRuntimeLimits = lf::RuntimeLimits;
+struct FLuauFlowRuntimeEntityRef
+{
+    uint64 RuntimeId = 0;
+    FLuauFlowHandle Entity;
+};
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowInstance, ULuauFlowSubsystem&);
+
 // Runs on the game thread before the native handle is destroyed. Return false to reject destruction.
 DECLARE_DELEGATE_RetVal_OneParam(bool, FOnLuauFlowBeforeDestroyEntity, FLuauFlowHandle);
 
@@ -28,6 +38,8 @@ public:
     lf::SchemaStatus RegisterSchema(std::string_view Name, uint64 Hash, std::span<const std::string_view> Imports,
         bool bDeterministic, std::span<const lf::MessageMeta> Messages, std::span<const lf::FlagExtension> FlagExtensions);
     bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
+    bool SetPolicy(const lf::RuntimePolicy& Policy);
+    uint32 GetRuntimeKey() const;
     lf::NumericEvalStatus RegisterNumericFormula(const FString& VirtualPath, uint32 Arity,
         lf::NumericFormulaHandle& OutHandle, uint32 SafepointBudget = 0);
     bool RegisterHostDispatcher(lf::HostType HostType, lf::IBufferDispatcher* Dispatcher);
@@ -53,6 +65,7 @@ private:
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowConfigureRuntime, FLuauFlowRuntimeBootContext&);
 DECLARE_MULTICAST_DELEGATE(FOnLuauFlowRuntimeLifecycle);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowCheckIdle, bool&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLuauFlowRuntimeUnavailable, uint64, ELuauFlowRuntimeUnavailableReason);
 DECLARE_MULTICAST_DELEGATE(FOnLuauFlowStepBoundary);
 // Data is a borrowed, validated Outbound frame. It is reset after the delegate returns.
@@ -94,6 +107,18 @@ public:
     void OnWorldBeginPlay(UWorld& InWorld) override;
     void Deinitialize() override;
 
+    // Only the world-owned default endpoint registers with the engine's subsystem collection.
+    // Additional contexts use the same driver/dispatcher API and never receive engine initialization.
+    uint32 GetRuntimeKey() const { return InstanceKey; }
+    static ULuauFlowSubsystem* Find(UWorld* World, uint32 Key);
+    ULuauFlowSubsystem* FindRuntime(uint32 Key) const;
+    ULuauFlowSubsystem* CreateRuntime(uint32 Key);
+    bool DestroyRuntime(uint32 Key);
+    bool RestartRuntime(uint32 Key);
+    TConstArrayView<uint32> GetRuntimeKeys() const { return OrderedKeys; }
+    bool IsCurrent(const FLuauFlowRuntimeEntityRef& Ref) const;
+    FOnLuauFlowInstance OnInstanceAdded;
+    FOnLuauFlowInstance OnInstanceRemoving;
     static FLuauFlowWorldConfig ResolveConfig(const FLuauFlowWorldConfig& Config);
     bool BootWithConfig(const FLuauFlowWorldConfig& Config);
     // Call at a game-thread boundary after host producers have quiesced.
@@ -170,6 +195,8 @@ public:
     FOnLuauFlowRuntimeLifecycle OnRuntimeStartedDelegate;
     FOnLuauFlowRuntimeLifecycle OnRuntimeResetDelegate;
     // A boot rejected before the native runtime assigns an ID reports zero.
+    // A host can veto an explicit registry mutation until its producer fence has completed.
+    FOnLuauFlowCheckIdle OnCheckHostIdle;
     FOnLuauFlowRuntimeUnavailable OnRuntimeUnavailableDelegate;
     // Wraps a fresh step or debugger resume. AfterStep runs after the Outbound borrow has ended.
     FOnLuauFlowStepBoundary OnBeforeStepDelegate;
@@ -178,6 +205,17 @@ public:
     FOnLuauFlowHotReloadComplete OnHotReloadCompleteDelegate;
 
 private:
+    UPROPERTY(Transient)
+    TMap<uint32, TObjectPtr<ULuauFlowSubsystem>> Instances;
+    TArray<uint32> OrderedKeys{0u};
+    lf::ScriptLoadPolicy ScriptLoad = lf::ScriptLoadPolicy::Legacy;
+    uint64 ModuleSizeLimit = 0;
+    uint32 InstanceKey = 0;
+    bool bEditingRegistry = false;
+    FLuauFlowWorldConfig InitialConfig;
+    bool HostsIdle();
+    bool bCheckingHosts = false;
+    void OrderTickDrivers();
     friend class FLuauFlowRuntimeBootContext;
     friend class ULuauFlowScriptBinding;
     friend class UMassLuauFlowStepProcessor;
@@ -218,7 +256,7 @@ private:
     bool RegisterScriptRoot(const FString& Alias, const FString& Directory);
     bool RegisterQueryProvider(ILuauFlowQueryProvider* Provider);
     void ReleaseRuntime();
-    static bool ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
+    static lf::ScriptReadResult ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
         std::size_t* OutSize, bool* bOutBytecode, lf::VfsFreeFn* OutFree);
     static void FreeScript(void* Context, std::uint8_t* Data);
     static void* Allocate(void* Context, void* Ptr, std::size_t OldSize, std::size_t NewSize);

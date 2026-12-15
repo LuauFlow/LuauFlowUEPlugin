@@ -65,10 +65,15 @@ public:
         {
             return false;
         }
+        if (!Owner->IsSourceCurrent())
+        {
+            Owner->Finish(ActionResult::Failed);
+            return false;
+        }
         ULuauFlowGASBridge& Bridge = *Owner->ExecutionBridge;
         if (const auto Finish = Msg.ReadAs<ActorGAS::AbilityScriptFinished>())
         {
-            const auto* Flow = Owner->GetWorld()->GetSubsystem<ULuauFlowSubsystem>();
+            const auto* Flow = ULuauFlowSubsystem::Find(Owner->GetWorld(), Owner->InstanceKey);
             const FString Reason = Finish->ReasonTag ? Flow->ResolveName(Finish->ReasonTag) : FString{};
             const FGameplayTag Tag = Reason.IsEmpty() ? FGameplayTag{} :
                 FGameplayTag::RequestGameplayTag(FName(*Reason, FNAME_Find), false);
@@ -110,7 +115,7 @@ public:
             Owner->ExecutionBridge->DetachVirtualASC();
             if (const UWorld* World = Owner->GetWorld(); !Owner->bFinished && World)
             {
-                const auto* Flow = World->GetSubsystem<ULuauFlowSubsystem>();
+                const auto* Flow = ULuauFlowSubsystem::Find(Owner->GetWorld(), Owner->InstanceKey);
                 if (Flow && (Flow->GetVMState() == ELuauFlowVMState::Running ||
                     Flow->GetVMState() == ELuauFlowVMState::DebugPaused))
                 {
@@ -186,9 +191,18 @@ void UAbilityTask_RunLuauScript::Activate()
 
     const FGameplayAbilityActivationInfo ActivationInfo = Ability->GetCurrentActivationInfo();
     UWorld* World = GetWorld();
-    ULuauFlowSubsystem* Flow = World ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
-    ULuauFlowGASSubsystem* GAS = World ? World->GetSubsystem<ULuauFlowGASSubsystem>() : nullptr;
-    if (!Ability->HasAuthority(&ActivationInfo) || !Flow || ASC->GetWorld() != World || !GAS || !GAS->IsRunning() ||
+    auto* Avatar = Ability->GetAvatarActorFromActorInfo();
+    ULuauFlowComponent* Component = nullptr;
+    if (!ULuauFlowComponent::ResolveOwnerBinding(Avatar, Component))
+    {
+        Finish(ActionResult::Failed);
+        return;
+    }
+    InstanceKey = Component ? Component->GetBindingRuntimeKey() : Params.RuntimeKey;
+    ULuauFlowSubsystem* Flow = ULuauFlowSubsystem::Find(World, InstanceKey);
+    ULuauFlowGASSubsystem* GAS = ULuauFlowGASSubsystem::Find(World, InstanceKey);
+    if ((Params.RuntimeKey != 0 && Params.RuntimeKey != InstanceKey) ||
+        !Ability->HasAuthority(&ActivationInfo) || !Flow || ASC->GetWorld() != World || !GAS || !GAS->IsRunning() ||
         Flow->GetVMState() != ELuauFlowVMState::Running ||
         Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto ||
         Flow->IsDeterministicExecution() || Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor ||
@@ -199,6 +213,15 @@ void UAbilityTask_RunLuauScript::Activate()
         return;
     }
 
+    SourceASC = ASC;
+    SourceBinding.TargetActor = Avatar;
+    SourceBinding.BindingRuntimeId = Flow->GetRuntimeId();
+    SourceBinding.BindingComponent = Component;
+    if (Component)
+    {
+        SourceBinding.BindingHandle = Component->GetHandle();
+        SourceBinding.BindingHostEpoch = Component->GetHostEpoch();
+    }
     FlattenTargetData(*World, Flow->GetRuntimeId());
     Params.TargetData.Clear();
     SourceSpecHandle = Ability->GetCurrentAbilitySpecHandle();
@@ -227,6 +250,7 @@ void UAbilityTask_RunLuauScript::Activate()
     ExecutionBridge->DefaultSetByCaller.Append(MoveTemp(Params.DefaultSetByCaller));
 
     Binding = NewObject<ULuauFlowScriptBinding>(this);
+    Binding->RuntimeKey = InstanceKey;
     Binding->ScriptModule = Params.ScriptModule;
     Binding->SpawnFlags = static_cast<uint32>(Params.SpawnFlags);
     Binding->Seed = static_cast<uint32>(Params.Seed);
@@ -251,6 +275,23 @@ void UAbilityTask_RunLuauScript::Activate()
     }
 }
 
+bool UAbilityTask_RunLuauScript::IsSourceCurrent() const
+{
+    const auto* Flow = ULuauFlowSubsystem::Find(GetWorld(), InstanceKey);
+    const auto* Info = IsValid(Ability) ? Ability->GetCurrentActorInfo() : nullptr;
+    if (!Flow || Flow->GetRuntimeId() != SourceBinding.BindingRuntimeId || !Info ||
+        !SourceASC.IsValid() || Info->AbilitySystemComponent.Get() != SourceASC.Get() ||
+        SourceBinding.TargetActor.IsStale() || SourceBinding.TargetActor.Get() != Ability->GetAvatarActorFromActorInfo())
+        return false;
+    auto* Avatar = SourceBinding.TargetActor.Get();
+    ULuauFlowComponent* Component = nullptr;
+    if (!ULuauFlowComponent::ResolveOwnerBinding(Avatar, Component)) return false;
+    if (SourceBinding.BindingComponent.IsExplicitlyNull()) return !Component;
+    return Component && Component == SourceBinding.BindingComponent.Get() &&
+        Component->GetBindingRuntimeKey() == InstanceKey && Component->GetHandle() == SourceBinding.BindingHandle &&
+        Component->GetHostEpoch() == SourceBinding.BindingHostEpoch;
+}
+
 void UAbilityTask_RunLuauScript::FlattenTargetData(const UWorld& World, uint64 RuntimeId)
 {
     constexpr int32 MaxTargetSlots = 32;
@@ -262,8 +303,11 @@ void UAbilityTask_RunLuauScript::FlattenTargetData(const UWorld& World, uint64 R
             return;
         }
         Slot.TargetActor = Actor;
-        if (ULuauFlowComponent* Component = Actor->FindComponentByClass<ULuauFlowComponent>())
+        ULuauFlowComponent* Component = nullptr;
+        if (!ULuauFlowComponent::ResolveOwnerBinding(Actor, Component)) { Slot.TargetActor = nullptr; return; }
+        if (Component)
         {
+            if (Component->GetBindingRuntimeKey() != InstanceKey) { Slot.TargetActor = nullptr; return; }
             Slot.BindingComponent = Component;
             Slot.BindingHandle = Component->GetHandle();
             Slot.BindingRuntimeId = RuntimeId;
@@ -342,7 +386,7 @@ bool UAbilityTask_RunLuauScript::ApplyEffectToTarget(const lf::MessageView& Mess
     if (!Slot.BindingComponent.IsExplicitlyNull())
     {
         const ULuauFlowComponent* Component = Slot.BindingComponent.Get();
-        if (!Component || !Slot.BindingHandle.IsValid() || Component->GetHandle() != Slot.BindingHandle ||
+        if (!Component || Component->GetBindingRuntimeKey() != InstanceKey || !Slot.BindingHandle.IsValid() || Component->GetHandle() != Slot.BindingHandle ||
             Component->GetHostEpoch() != Slot.BindingHostEpoch || Ticket.GetRuntimeId() != Slot.BindingRuntimeId)
         {
             return false;
@@ -384,7 +428,7 @@ bool UAbilityTask_RunLuauScript::PostStarted(ULuauFlowSubsystem& Flow)
     }
 
     const UWorld* World = GetWorld();
-    const auto* Actors = World->GetSubsystem<ULuauFlowActorSubsystem>();
+    const auto* Actors = ULuauFlowActorSubsystem::Find(World, InstanceKey);
     const auto Resolve = [World, Actors](const AActor* Actor)
     {
         return Actors && IsValid(Actor) && Actor->GetWorld() == World ?

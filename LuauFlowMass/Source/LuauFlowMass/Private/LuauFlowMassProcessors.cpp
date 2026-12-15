@@ -75,7 +75,8 @@ void UMassLuauFlowSpawnObserver::Execute(FMassEntityManager& EntityManager, FMas
             auto Fragments = Chunk.GetMutableFragmentView<FMassLuauFlowFragment>();
             for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index)
             {
-                Mass->ObserveSpawn(Chunk.GetEntity(Index), Fragments[Index], Config);
+                if (auto* Owner = ULuauFlowMassSubsystem::Find(Mass->GetWorld(), Config.RuntimeKey))
+                    Owner->ObserveSpawn(Chunk.GetEntity(Index), Fragments[Index], Config);
             }
         });
     }
@@ -103,7 +104,8 @@ void UMassLuauFlowDespawnObserver::Execute(FMassEntityManager& EntityManager, FM
             auto Fragments = Chunk.GetMutableFragmentView<FMassLuauFlowFragment>();
             for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index)
             {
-                Mass->ObserveDespawn(Chunk.GetEntity(Index), Fragments[Index]);
+                if (auto* Owner = ULuauFlowMassSubsystem::Find(Mass->GetWorld(), Fragments[Index].RuntimeKey))
+                    Owner->ObserveDespawn(Chunk.GetEntity(Index), Fragments[Index]);
             }
         });
     }
@@ -143,33 +145,23 @@ void UMassLuauFlowSignalProcessor::SignalEntities(FMassEntityManager& EntityMana
 {
     check(IsInGameThread());
     UWorld* World = EntityManager.GetWorld();
-    ULuauFlowSubsystem* Flow = UWorld::GetSubsystem<ULuauFlowSubsystem>(World);
-    if (!Flow || Flow->GetVMState() != ELuauFlowVMState::Running || Flow->IsDeterministicExecution())
-    {
-        return;
-    }
-
-    const uint64 RuntimeId = Flow->GetRuntime()->GetRuntimeId();
-    if (RuntimeId != NameRuntimeId)
-    {
-        NameRuntimeId = RuntimeId;
-        ScriptWakeName = Flow->InternName(TEXT("MassWake"));
-    }
-    const lf::gen::Core::Signal Signal{ScriptWakeName, 0, {}};
     EntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk)
     {
-        if (Flow->GetVMState() != ELuauFlowVMState::Running)
-        {
-            return;
-        }
         for (const auto& Fragment : Chunk.GetFragmentView<FMassLuauFlowFragment>())
         {
-            if (Fragment.Handle.IsValid() &&
-                Flow->WriteInboundRaw(Signal.MessageId, Fragment.Handle, &Signal, Signal.WireSize) != lf::BufferStatus::Ok)
+            auto* Flow = ULuauFlowSubsystem::Find(World, Fragment.RuntimeKey);
+            if (!Fragment.Handle.IsValid() || !Flow || Fragment.RuntimeId != Flow->GetRuntimeId() ||
+                Flow->GetVMState() != ELuauFlowVMState::Running || Flow->IsDeterministicExecution()) continue;
+            if (NameRuntimeId != Fragment.RuntimeId)
             {
-                Flow->FaultRuntime(TEXT("LuauFlow Mass could not queue a wake signal"));
-                return;
+                NameRuntimeId = Fragment.RuntimeId;
+                ScriptWakeName = Flow->InternName(TEXT("MassWake"));
             }
+            if (!ScriptWakeName) continue;
+            const lf::gen::Core::Signal Signal{ScriptWakeName, 0, {}};
+            const auto Status = Flow->WriteInboundRaw(Signal.MessageId, Fragment.Handle, &Signal, Signal.WireSize);
+            if (Status != lf::BufferStatus::Ok && Status != lf::BufferStatus::InvalidCapacity)
+                Flow->FaultRuntime(TEXT("LuauFlow Mass could not queue a wake signal"));
         }
     });
 }

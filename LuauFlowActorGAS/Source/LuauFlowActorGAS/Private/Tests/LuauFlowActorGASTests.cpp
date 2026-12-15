@@ -766,6 +766,21 @@ struct FTestGASActor
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowGASInstanceIsolation, "LuauFlow.ActorGAS.InstanceIsolation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLuauFlowGASInstanceIsolation::RunTest(const FString&)
+{
+    FGASTestWorld Fixture;
+    if (!TestNotNull(TEXT("New runtime"), Fixture.Flow->CreateRuntime(7))) return false;
+    auto* Gas = ULuauFlowGASSubsystem::Find(Fixture.World, 7);
+    if (!TestNotNull(TEXT("Actor and GAS listeners are order independent"), Gas)) return false;
+    TestTrue(TEXT("Separate adapters"), Gas != ULuauFlowGASSubsystem::Find(Fixture.World, 0));
+    TestTrue(TEXT("Remove nondefault"), Fixture.Flow->DestroyRuntime(7));
+    TestNull(TEXT("Unknown key rejected"), ULuauFlowGASSubsystem::Find(Fixture.World, 7));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorGASBridgeRoundtrip, "LuauFlow.ActorGAS.BridgeRoundtrip",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

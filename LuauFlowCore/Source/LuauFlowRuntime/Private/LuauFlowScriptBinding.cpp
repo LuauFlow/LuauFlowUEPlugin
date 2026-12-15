@@ -15,7 +15,7 @@ bool ULuauFlowScriptBinding::Start(UWorld* World)
     {
         return false;
     }
-    ULuauFlowSubsystem* Flow = World ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
+    ULuauFlowSubsystem* Flow = ULuauFlowSubsystem::Find(World, RuntimeKey);
     if (!Flow || Flow->GetVMState() != ELuauFlowVMState::Running ||
         Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto)
     {

@@ -11,6 +11,7 @@
 #include "MassCommandBuffer.h"
 #include "MassEntitySubsystem.h"
 #include "MassProcessingPhaseManager.h"
+#include "Containers/Ticker.h"
 #include "MassRequirements.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LuauFlowMassSubsystem)
@@ -74,6 +75,40 @@ void ULuauFlowMassSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     Flow = Collection.InitializeDependency<ULuauFlowSubsystem>();
     Entities = Collection.InitializeDependency<UMassEntitySubsystem>();
+    if (!Flow) return;
+    Flow->OnInstanceAdded.AddUObject(this, &ULuauFlowMassSubsystem::AddInstance);
+    Flow->OnInstanceRemoving.AddUObject(this, &ULuauFlowMassSubsystem::RemoveInstance);
+    AttachInstance();
+}
+
+ULuauFlowMassSubsystem* ULuauFlowMassSubsystem::Find(const UWorld* World, uint32 Key)
+{
+    auto* Root = World ? World->GetSubsystem<ULuauFlowMassSubsystem>() : nullptr;
+    if (!Root || !Key) return Root;
+    return Root->Instances.FindRef(Key).Get();
+}
+
+void ULuauFlowMassSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    const uint32 Key = RuntimeContext.GetRuntimeKey();
+    if (!Key || Instances.Contains(Key)) return;
+    auto* Child = NewObject<ULuauFlowMassSubsystem>(GetWorld(), NAME_None, RF_Transient);
+    Child->InstanceKey = Key;
+    Child->Flow = &RuntimeContext;
+    Child->Entities = Entities;
+    Child->AccessOwner = this;
+    Instances.Add(Key, Child);
+    Child->AttachInstance();
+}
+
+void ULuauFlowMassSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    TObjectPtr<ULuauFlowMassSubsystem> Child;
+    if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
+}
+
+void ULuauFlowMassSubsystem::AttachInstance()
+{
     if (!Flow || !Entities)
     {
         return;
@@ -82,7 +117,7 @@ void ULuauFlowMassSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     PhaseDriver = MakeUnique<FPhaseDriver>();
     Dispatcher = MakeUnique<FLuauFlowMassDispatcher>(*this);
     QueryProvider = MakeUnique<FLuauFlowMassQueryProvider>(*this);
-    RegisterMassQueryFragment(*FTransformFragment::StaticStruct(), EMassFragmentAccessScope::Indirect);
+    if (!InstanceKey) RegisterMassQueryFragment(*FTransformFragment::StaticStruct(), EMassFragmentAccessScope::Indirect);
 
     // Register the world-owned capability before Runtime can boot. The phase processor consumes it.
     if (!Flow->RegisterStepDriverProvider(*PhaseDriver))
@@ -91,6 +126,29 @@ void ULuauFlowMassSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     }
     Flow->OnConfigureRuntimeDelegate.AddUObject(this, &ULuauFlowMassSubsystem::ConfigureRuntime);
     Flow->OnRuntimeStartedDelegate.AddUObject(this, &ULuauFlowMassSubsystem::BindExistingEntities);
+    Flow->OnCheckHostIdle.AddWeakLambda(this, [this](bool& bIdle)
+    {
+        auto* Manager = TryGetEntityManager();
+        if (PhaseContext || bInOutOfPhaseStep || (Manager && Manager->IsProcessing())) bIdle = false;
+    });
+    Flow->OnRuntimeUnavailableDelegate.AddWeakLambda(this, [this](uint64 Generation, ELuauFlowRuntimeUnavailableReason)
+    {
+        auto* Manager = TryGetEntityManager();
+        if (!Manager || !Manager->IsProcessing() || PhaseContext)
+        {
+            ClearBindings();
+            return;
+        }
+        // Outside the declared Mass phase, wait for producers to finish before touching fragments.
+        FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this, Generation](float)
+        {
+            if (!Flow || Flow->GetRuntimeId() != Generation) return false;
+            auto* Current = TryGetEntityManager();
+            if (Current && Current->IsProcessing()) return true;
+            ClearBindings();
+            return false;
+        }));
+    });
     Flow->OnRuntimeResetDelegate.AddUObject(this, &ULuauFlowMassSubsystem::ClearBindings);
     Flow->OnBeforeStepDelegate.AddUObject(this, &ULuauFlowMassSubsystem::PrepareFrame);
     Flow->OnAfterStepDelegate.AddUObject(this, &ULuauFlowMassSubsystem::FinishFrame);
@@ -104,10 +162,19 @@ void ULuauFlowMassSubsystem::OnWorldEndPlay(UWorld& InWorld)
 
 void ULuauFlowMassSubsystem::Deinitialize()
 {
+    if (!InstanceKey && Flow)
+    {
+        Flow->OnInstanceAdded.RemoveAll(this);
+        Flow->OnInstanceRemoving.RemoveAll(this);
+        for (auto& Pair : Instances) Pair.Value->Deinitialize();
+        Instances.Reset();
+    }
     if (Flow)
     {
         Flow->OnConfigureRuntimeDelegate.RemoveAll(this);
         Flow->OnRuntimeStartedDelegate.RemoveAll(this);
+        Flow->OnCheckHostIdle.RemoveAll(this);
+        Flow->OnRuntimeUnavailableDelegate.RemoveAll(this);
         Flow->OnRuntimeResetDelegate.RemoveAll(this);
         Flow->OnBeforeStepDelegate.RemoveAll(this);
         Flow->OnAfterStepDelegate.RemoveAll(this);
@@ -120,7 +187,7 @@ void ULuauFlowMassSubsystem::Deinitialize()
     ClearBindings();
     Entities = nullptr;
     Executors.Reset();
-    Super::Deinitialize();
+    if (!InstanceKey) Super::Deinitialize();
 }
 
 void ULuauFlowMassSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& BootContext)
@@ -144,7 +211,7 @@ void ULuauFlowMassSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& BootC
 bool ULuauFlowMassSubsystem::RegisterExecutor(FName ExecutorId, TSharedPtr<ILuauFlowMassIntentExecutor> Executor)
 {
     check(IsInGameThread());
-    if (AccessRegistry.IsFrozen())
+    if (InstanceKey || AccessRegistry.IsFrozen())
     {
         UE_LOG(LogLuauFlow, Error, TEXT("LuauFlow Mass executor registration is frozen"));
         return false;
@@ -160,14 +227,14 @@ bool ULuauFlowMassSubsystem::RegisterExecutor(FName ExecutorId, TSharedPtr<ILuau
 
 bool ULuauFlowMassSubsystem::RegisterMassQueryFragment(const UScriptStruct& FragmentType, EMassFragmentAccessScope Scope)
 {
-    return AccessRegistry.Register({&FragmentType, EMassFragmentAccess::ReadOnly, Scope});
+    return !InstanceKey && AccessRegistry.Register({&FragmentType, EMassFragmentAccess::ReadOnly, Scope});
 }
 
 bool ULuauFlowMassSubsystem::UnfreezeFragmentAccessForRebuild()
 {
     check(IsInGameThread());
     FMassEntityManager* Manager = TryGetEntityManager();
-    if (!Manager || PhaseContext || bInOutOfPhaseStep || Manager->IsProcessing() ||
+    if (InstanceKey || !Manager || PhaseContext || bInOutOfPhaseStep || Manager->IsProcessing() ||
         Manager->Defer().HasPendingCommands())
     {
         return false;
@@ -219,14 +286,14 @@ TSharedPtr<ILuauFlowMassIntentExecutor> ULuauFlowMassSubsystem::PrepareMigration
     }
     if (!DirectExecutor)
     {
-        return Executors.FindRef(ExecutorId);
+        return (AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId);
     }
 
     FLuauFlowMassAccessRegistry RequiredAccess;
     DirectExecutor->RegisterFragmentAccess(RequiredAccess);
     for (const auto& Required : RequiredAccess.GetEntries())
     {
-        if (!AccessRegistry.GetEntries().ContainsByPredicate([&](const FMassFragmentAccessDesc& Registered)
+        if (!GetAccessRegistry().GetEntries().ContainsByPredicate([&](const FMassFragmentAccessDesc& Registered)
         {
             return Registered.FragmentType == Required.FragmentType && Registered.Scope == Required.Scope &&
                 (Registered.Access == Required.Access || Registered.Access == EMassFragmentAccess::ReadWrite);
@@ -275,6 +342,8 @@ bool ULuauFlowMassSubsystem::InstallMigratedBinding(FLuauFlowHandle NewHandle, u
     {
         return false;
     }
+    const auto* Config = Manager->GetConstSharedFragmentDataPtr<FMassLuauFlowConfigSharedFragment>(Entity);
+    if ((Config ? Config->RuntimeKey : 0u) != InstanceKey) return false;
     const auto Resolved = LuauFlow::ResolveHandle(*Flow, NewHandle.GetEntityId());
     auto* Fragment = Manager->GetFragmentDataPtr<FMassLuauFlowFragment>(Entity);
     constexpr uint8 BusyFlags = FMassLuauFlowFragment::Spawned | FMassLuauFlowFragment::PendingDespawn;
@@ -287,6 +356,8 @@ bool ULuauFlowMassSubsystem::InstallMigratedBinding(FLuauFlowHandle NewHandle, u
 
     Bindings.Add(NewHandle.GetEntityId(), FMassLogicalEntityBinding{MoveTemp(Executor), Entity, NewHandle, NewEpoch});
     PendingSpawns.Remove(Entity);
+    Fragment->RuntimeKey = InstanceKey;
+    Fragment->RuntimeId = Flow->GetRuntimeId();
     Fragment->Handle = NewHandle;
     Fragment->HostEpoch = NewEpoch;
     Fragment->Flags = FMassLuauFlowFragment::Spawned;
@@ -311,7 +382,7 @@ FLuauFlowHandle ULuauFlowMassSubsystem::CreateBinding(const FString& ScriptModul
         VisualEntity.IsSet() ? VisualEntity.AsNumber() : 0, Seed);
     if (Handle.IsValid())
     {
-        Bindings.Add(Handle.GetEntityId(), FMassLogicalEntityBinding{Executors.FindRef(ExecutorId), VisualEntity, Handle, 1});
+        Bindings.Add(Handle.GetEntityId(), FMassLogicalEntityBinding{(AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId), VisualEntity, Handle, 1});
     }
     return Handle;
 }
@@ -338,12 +409,15 @@ bool ULuauFlowMassSubsystem::Attach(FMassLogicalEntityBinding& Binding, FMassEnt
         return false;
     }
     FMassLuauFlowFragment* Fragment = Manager->GetFragmentDataPtr<FMassLuauFlowFragment>(VisualEntity);
-    if (!Fragment || Fragment->Handle.IsValid())
+    const auto* Settings = Manager->GetConstSharedFragmentDataPtr<FMassLuauFlowConfigSharedFragment>(VisualEntity);
+    if (!Fragment || Fragment->Handle.IsValid() || (Settings ? Settings->RuntimeKey : 0u) != InstanceKey)
     {
         return false;
     }
 
     Binding.OptionalVisualEntity = VisualEntity;
+    Fragment->RuntimeKey = InstanceKey;
+    Fragment->RuntimeId = Flow->GetRuntimeId();
     Fragment->Handle = Binding.LogicalHandle;
     Fragment->HostEpoch = Binding.HostEpoch;
     Fragment->Flags |= FMassLuauFlowFragment::Spawned;
@@ -430,7 +504,7 @@ void ULuauFlowMassSubsystem::Unbind(FMassLogicalEntityBinding Binding)
     if (Manager && Manager->IsEntityActive(Visual))
     {
         if (auto* Fragment = Manager->GetFragmentDataPtr<FMassLuauFlowFragment>(Visual);
-            Fragment && Fragment->Handle == Binding.LogicalHandle)
+            Fragment && Fragment->RuntimeKey == InstanceKey && Fragment->Handle == Binding.LogicalHandle)
         {
             *Fragment = {};
         }
@@ -459,7 +533,7 @@ void ULuauFlowMassSubsystem::ObserveSpawn(FMassEntityHandle Entity, FMassLuauFlo
     const FMassLuauFlowConfigSharedFragment& Config)
 {
     check(IsInGameThread());
-    if (bClearingBindings || !Flow || !Flow->ShouldRunVM() ||
+    if (Config.RuntimeKey != InstanceKey || bClearingBindings || !Flow || !Flow->ShouldRunVM() ||
         Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto || Fragment.Handle.IsValid())
     {
         return;
@@ -473,6 +547,8 @@ void ULuauFlowMassSubsystem::ObserveSpawn(FMassEntityHandle Entity, FMassLuauFlo
     const FLuauFlowHandle Handle = CreateBinding(Config.ScriptModule, Config.SpawnFlags, Config.ExecutorId, Entity, 0);
     if (Handle.IsValid())
     {
+        Fragment.RuntimeKey = InstanceKey;
+        Fragment.RuntimeId = Flow->GetRuntimeId();
         Fragment.Handle = Handle;
         Fragment.HostEpoch = 1;
         Fragment.Flags |= FMassLuauFlowFragment::Spawned;
@@ -552,6 +628,7 @@ void ULuauFlowMassSubsystem::ObserveDespawn(FMassEntityHandle Entity, FMassLuauF
     {
         return;
     }
+    if (Fragment.RuntimeKey != InstanceKey || Fragment.RuntimeId != Flow->GetRuntimeId()) return;
     FMassLogicalEntityBinding* Binding = FindBindingMutable(Fragment.Handle);
     if (!Binding || Binding->OptionalVisualEntity != Entity)
     {
@@ -675,30 +752,35 @@ void UMassLuauFlowStepProcessor::Execute(FMassEntityManager& EntityManager, FMas
 {
     check(IsInGameThread());
     UWorld* World = EntityManager.GetWorld();
-    ULuauFlowMassSubsystem* Mass = World ? World->GetSubsystem<ULuauFlowMassSubsystem>() : nullptr;
-    if (!Mass || !Mass->Flow || !Mass->PhaseDriver || Mass->Flow->GetVMState() != ELuauFlowVMState::Running)
+    auto* Root = ULuauFlowSubsystem::Find(World, 0);
+    if (!Root) return;
+    for (uint32 RuntimeKey : Root->GetRuntimeKeys())
     {
-        return;
-    }
-
-    auto& Driver = *Mass->PhaseDriver;
-    ULuauFlowSubsystem& Runtime = *Mass->Flow;
-    if (Driver.bSelected)
-    {
-        TGuardValue<FMassExecutionContext*> PhaseScope(Mass->PhaseContext, &Context);
-        const uint32 Frame = Driver.LastFrame + 1;
-        if (Runtime.ExecuteStep(Driver.Token, Frame, Context.GetDeltaTimeSeconds()))
+        auto* Mass = ULuauFlowMassSubsystem::Find(World, RuntimeKey);
+        if (!Mass || !Mass->Flow || !Mass->PhaseDriver || Mass->Flow->GetVMState() != ELuauFlowVMState::Running)
         {
-            Driver.LastFrame = Frame;
+            continue;
         }
-        return;
-    }
 
-    const FMassStepConsumerKey Key(Driver);
-    Runtime.DrainAuthorizedExternalFramesForMassPhase(Key, ExternalFrames);
-    if (!ExternalFrames.IsEmpty())
-    {
-        TGuardValue<FMassExecutionContext*> PhaseScope(Mass->PhaseContext, &Context);
-        Runtime.ExecuteAuthorizedExternalFrameForMassPhase(Key, ExternalFrames[0]);
+        auto& Driver = *Mass->PhaseDriver;
+        ULuauFlowSubsystem& Runtime = *Mass->Flow;
+        if (Driver.bSelected)
+        {
+            TGuardValue<FMassExecutionContext*> PhaseScope(Mass->PhaseContext, &Context);
+            const uint32 Frame = Driver.LastFrame + 1;
+            if (Runtime.ExecuteStep(Driver.Token, Frame, Context.GetDeltaTimeSeconds()))
+            {
+                Driver.LastFrame = Frame;
+            }
+            continue;
+        }
+
+        const FMassStepConsumerKey Key(Driver);
+        Runtime.DrainAuthorizedExternalFramesForMassPhase(Key, ExternalFrames);
+        if (!ExternalFrames.IsEmpty())
+        {
+            TGuardValue<FMassExecutionContext*> PhaseScope(Mass->PhaseContext, &Context);
+            Runtime.ExecuteAuthorizedExternalFrameForMassPhase(Key, ExternalFrames[0]);
+        }
     }
 }

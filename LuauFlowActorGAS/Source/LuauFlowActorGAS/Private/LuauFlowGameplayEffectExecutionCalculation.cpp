@@ -1,5 +1,6 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 #include "LuauFlowGameplayEffectExecutionCalculation.h"
+#include "LuauFlowComponent.h"
 
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
@@ -138,8 +139,12 @@ void ULuauFlowGameplayEffectExecutionCalculation::Execute_Implementation(
     {
         return;
     }
-    ULuauFlowSubsystem* Flow = World ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
-    const ULuauFlowGASSubsystem* GAS = World ? World->GetSubsystem<ULuauFlowGASSubsystem>() : nullptr;
+    const auto* Avatar = Target->GetAvatarActor();
+    ULuauFlowComponent* Binding = nullptr;
+    if (!ULuauFlowComponent::ResolveOwnerBinding(Avatar, Binding)) return;
+    const uint32 RuntimeKey = Binding ? Binding->GetBindingRuntimeKey() : 0;
+    ULuauFlowSubsystem* Flow = ULuauFlowSubsystem::Find(World, RuntimeKey);
+    const ULuauFlowGASSubsystem* GAS = ULuauFlowGASSubsystem::Find(World, RuntimeKey);
     uint32 Arity = 0;
     if (!Flow || !GAS || Flow->GetVMState() != ELuauFlowVMState::Running || !GetFormulaArity(Arity) ||
         !OutputAttribute.IsValid() || OutputModifierOp.GetValue() >= EGameplayModOp::Max ||

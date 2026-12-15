@@ -257,6 +257,47 @@ void ULuauFlowActorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     FlowSubsystem = Collection.InitializeDependency<ULuauFlowSubsystem>();
+    if (!FlowSubsystem) return;
+    FlowSubsystem->OnInstanceAdded.AddUObject(this, &ULuauFlowActorSubsystem::AddInstance);
+    FlowSubsystem->OnInstanceRemoving.AddUObject(this, &ULuauFlowActorSubsystem::RemoveInstance);
+    AttachInstance();
+}
+
+ULuauFlowActorSubsystem* ULuauFlowActorSubsystem::Find(const UWorld* World, uint32 Key)
+{
+    auto* Root = World ? World->GetSubsystem<ULuauFlowActorSubsystem>() : nullptr;
+    if (!Root || !Key) return Root;
+    return Root->Instances.FindRef(Key).Get();
+}
+
+ULuauFlowActorSubsystem* ULuauFlowActorSubsystem::EnsureInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    if (InstanceKey || ULuauFlowSubsystem::Find(GetWorld(), RuntimeContext.GetRuntimeKey()) != &RuntimeContext)
+        return nullptr;
+    AddInstance(RuntimeContext);
+    return Find(GetWorld(), RuntimeContext.GetRuntimeKey());
+}
+
+void ULuauFlowActorSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    const uint32 Key = RuntimeContext.GetRuntimeKey();
+    if (!Key || Instances.Contains(Key)) return;
+    auto* Child = NewObject<ULuauFlowActorSubsystem>(GetWorld(), NAME_None, RF_Transient);
+    Child->InstanceKey = Key;
+    Child->FlowSubsystem = &RuntimeContext;
+    Child->ExecutorFactories = ExecutorFactories;
+    Instances.Add(Key, Child);
+    Child->AttachInstance();
+}
+
+void ULuauFlowActorSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
+{
+    TObjectPtr<ULuauFlowActorSubsystem> Child;
+    if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
+}
+
+void ULuauFlowActorSubsystem::AttachInstance()
+{
     Dispatcher = MakeUnique<FLuauFlowActorDispatcher>(*this);
     ConfigureRuntimeHandle = FlowSubsystem->OnConfigureRuntimeDelegate.AddUObject(
         this, &ULuauFlowActorSubsystem::ConfigureRuntime);
@@ -266,6 +307,13 @@ void ULuauFlowActorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void ULuauFlowActorSubsystem::Deinitialize()
 {
+    if (!InstanceKey && FlowSubsystem)
+    {
+        FlowSubsystem->OnInstanceAdded.RemoveAll(this);
+        FlowSubsystem->OnInstanceRemoving.RemoveAll(this);
+        for (auto& Pair : Instances) Pair.Value->Deinitialize();
+        Instances.Reset();
+    }
     if (FlowSubsystem)
     {
         FlowSubsystem->OnConfigureRuntimeDelegate.Remove(ConfigureRuntimeHandle);
@@ -275,7 +323,7 @@ void ULuauFlowActorSubsystem::Deinitialize()
     QueryProviders.Reset();
     ExecutorFactories.Reset();
     FlowSubsystem = nullptr;
-    Super::Deinitialize();
+    if (!InstanceKey) Super::Deinitialize();
 }
 
 void ULuauFlowActorSubsystem::ClearRecords()
@@ -391,12 +439,26 @@ TSharedPtr<ILuauFlowActorIntentExecutor> ULuauFlowActorSubsystem::ResolveExecuto
     return nullptr;
 }
 
+bool ULuauFlowActorSubsystem::CanOwnComponent(const ULuauFlowComponent& Component, uint32 Key)
+{
+    if (Component.GetBindingRuntimeKey() != Key) return false;
+    if (const AActor* Owner = Component.GetOwner())
+    {
+        TInlineComponentArray<ULuauFlowComponent*> Components;
+        Owner->GetComponents(Components);
+        for (const auto* Other : Components)
+            if (Other != &Component && Other->GetHandle().IsValid())
+                return false;
+    }
+    return true;
+}
+
 FLuauFlowHandle ULuauFlowActorSubsystem::BindComponentToNewEntity(ULuauFlowComponent& Component, uint32 Seed)
 {
     check(IsInGameThread());
     if (bClearingRecords || !FlowSubsystem || !FlowSubsystem->ShouldRunVM() ||
         FlowSubsystem->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto ||
-        Component.GetWorld() != GetWorld() || Component.Handle.IsValid())
+        !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || Component.Handle.IsValid())
     {
         return {};
     }
@@ -409,7 +471,11 @@ FLuauFlowHandle ULuauFlowActorSubsystem::BindComponentToNewEntity(ULuauFlowCompo
         MoveTemp(Executor), Seed);
     if (Handle.IsValid())
     {
-        AttachVisualComponent(Handle, Component);
+        if (!AttachVisualComponent(Handle, Component))
+        {
+            FlowSubsystem->DestroyEntity(Handle, 0);
+            return {};
+        }
     }
     return Handle;
 }
@@ -469,7 +535,7 @@ bool ULuauFlowActorSubsystem::AttachVisualComponent(FLuauFlowHandle Handle, ULua
 {
     check(IsInGameThread());
     const FLuauFlowActorEntityRecord* Live = FindLiveRecord(Handle);
-    if (!Live || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle) ||
+    if (!Live || !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle) ||
         (Live->VisualComponent.IsValid() && Live->VisualComponent.Get() != &Component))
     {
         return false;
@@ -477,6 +543,7 @@ bool ULuauFlowActorSubsystem::AttachVisualComponent(FLuauFlowHandle Handle, ULua
 
     FLuauFlowActorEntityRecord& Record = Entities.FindChecked(Handle.GetEntityId());
     Record.VisualComponent = &Component;
+    Component.BoundRuntimeKey = InstanceKey;
     Component.Handle = Handle;
     Component.HostEpoch = Record.HostEpoch;
     Component.BoundExecutor = Record.Executor;
@@ -612,7 +679,7 @@ bool ULuauFlowActorSubsystem::RegisterMigratedComponent(FLuauFlowHandle Handle, 
     check(IsInGameThread());
     if (bClearingRecords || !FlowSubsystem || Handle.GetHostType() != ELuauFlowHostType::Actor ||
         FlowSubsystem->IsDestroyPending(Handle.GetEntityId()) ||
-        Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle))
+        !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle))
     {
         return false;
     }

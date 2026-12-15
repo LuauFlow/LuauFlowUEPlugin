@@ -357,6 +357,58 @@ bool FLuauFlowPassiveConfigTest::RunTest(const FString&)
 }
 #endif
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowRuntimeIsolationTest, "LuauFlow.Core.RuntimeIsolation", LuauFlowTestFlags)
+
+bool FLuauFlowRuntimeIsolationTest::RunTest(const FString&)
+{
+    FLuauFlowTestDriver First(ELuauFlowStepDriver::ExternalLogicFrame, 2);
+    FLuauFlowTestDriver Second(ELuauFlowStepDriver::ExternalLogicFrame, 2);
+    FLuauFlowTestWorld TestWorld;
+    auto* Root = TestWorld.GetSubsystem();
+    if (!TestNotNull(TEXT("Registry"), Root)) return false;
+    auto* Child = Root->CreateRuntime(7);
+    if (!TestNotNull(TEXT("Create nondefault context"), Child)) return false;
+    TestNull(TEXT("No fallback for unknown keys"), Root->FindRuntime(9));
+    TestNull(TEXT("Unique instance"), Root->CreateRuntime(7));
+    TestTrue(TEXT("Default provider"), Root->RegisterStepDriverProvider(First));
+    TestTrue(TEXT("Scoped provider"), Child->RegisterStepDriverProvider(Second));
+    Child->OnConfigureRuntimeDelegate.AddLambda([](FLuauFlowRuntimeBootContext& Context)
+    {
+        lf::RuntimePolicy Policy;
+        Policy.Limits.MaxEntities = 1;
+        Context.SetPolicy(Policy);
+    });
+    FLuauFlowWorldConfig Config;
+    Config.ExecutionPreset = ELuauFlowExecutionPreset::ExternalSimulation;
+    if (!TestTrue(TEXT("Boot default"), Root->BootWithConfig(Config)) ||
+        !TestTrue(TEXT("Boot child"), Child->BootWithConfig(Config))) return false;
+    const uint64 FirstId = Root->GetRuntimeId();
+    const uint64 SecondId = Child->GetRuntimeId();
+    TestTrue(TEXT("Independent generations"), FirstId != SecondId);
+    TestTrue(TEXT("Child policy"), Child->GetRuntime()->GetPolicyHash() != Root->GetRuntime()->GetPolicyHash());
+    bool bDispatched = false;
+    const auto Hook = Root->OnOutboundReadyDelegate.AddLambda([&](const uint8*, uint32, uint32, uint32)
+    {
+        bDispatched = true;
+        TestFalse(TEXT("Nested step refused"), Child->ExecuteStep(Second.Token, 1, 0.01));
+        TestFalse(TEXT("Nested destruction refused"), Root->DestroyRuntime(7));
+    });
+    TestTrue(TEXT("Default frame"), Root->ExecuteStep(First.Token, 10, 0.016));
+    Root->OnOutboundReadyDelegate.Remove(Hook);
+    TestTrue(TEXT("Borrow window observed"), bDispatched);
+    TestTrue(TEXT("Independent clock"), Child->ExecuteStep(Second.Token, 1, 0.01));
+    const auto Old = MoveTemp(Second.Token);
+    TestTrue(TEXT("Restart only child"), Root->RestartRuntime(7));
+    TestTrue(TEXT("Renew generation"), Child->GetRuntimeId() != SecondId);
+    TestFalse(TEXT("Reject stale driver"), Child->ExecuteStep(Old, 1, 0.01));
+    TestTrue(TEXT("New driver"), Child->ExecuteStep(Second.Token, 1, 0.01));
+    TestTrue(TEXT("Release child"), Root->DestroyRuntime(7));
+    TestNull(TEXT("Removed"), Root->FindRuntime(7));
+    TestEqual(TEXT("Default generation unchanged"), Root->GetRuntimeId(), FirstId);
+    TestTrue(TEXT("Default still advances"), Root->ExecuteStep(First.Token, 11, 0.016));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowStepDriverSelectionTest, "LuauFlow.Core.StepDriverSelection", LuauFlowTestFlags)
 
 bool FLuauFlowStepDriverSelectionTest::RunTest(const FString&)

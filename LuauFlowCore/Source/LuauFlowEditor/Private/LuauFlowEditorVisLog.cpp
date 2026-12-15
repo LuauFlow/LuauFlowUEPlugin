@@ -7,6 +7,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "LuauFlowMigrationTarget.h"
+#include "LuauFlowDispatcher.h"
 #include "LuauFlowSubsystem.h"
 #include "UObject/UObjectIterator.h"
 #include "VisualLogger/VisualLogger.h"
@@ -57,7 +58,7 @@ void VisitMessages(lf::BufferSlice Frame, Visitor&& Visit)
     }
 }
 
-TMap<uint64, AActor*> FindBoundActors(UWorld& World)
+TMap<uint64, AActor*> FindBoundActors(UWorld& World, ULuauFlowSubsystem& Flow)
 {
     TMap<uint64, AActor*> Actors;
     for (TActorIterator<AActor> It(&World); It; ++It)
@@ -68,8 +69,11 @@ TMap<uint64, AActor*> FindBoundActors(UWorld& World)
             {
                 FLuauFlowHandle Handle;
                 uint16 Epoch = 0;
-                if (Binding->GetMigrationSourceHandle(Handle, Epoch))
+                if (Binding->GetMigrationRuntimeKey() == Flow.GetRuntimeKey() &&
+                    Binding->GetMigrationSourceHandle(Handle, Epoch) && Flow.GetRuntime())
                 {
+                    const auto Current = LuauFlow::ResolveHandle(Flow, Handle.GetEntityId());
+                    if (Current.Handle.Raw != Handle.Raw || Current.HostEpoch != Epoch) return;
                     Actors.Add(Handle.GetEntityId(), *It);
                 }
             }
@@ -146,17 +150,16 @@ void FLuauFlowEditorVisLog::OnWorldCleanup(UWorld* World, bool, bool bCleanupRes
     {
         if (ULuauFlowSubsystem* Subsystem = World->GetSubsystem<ULuauFlowSubsystem>())
         {
-            if (auto* Observer = Observers.Find(Subsystem))
-            {
-                Detach(*Subsystem, *Observer);
-                Observers.Remove(Subsystem);
-            }
+            for (uint32 Key : Subsystem->GetRuntimeKeys())
+                if (auto* Flow = Subsystem->FindRuntime(Key)) DetachInstance(*Flow);
         }
     }
 }
 
 void FLuauFlowEditorVisLog::Detach(ULuauFlowSubsystem& Subsystem, FObserver& Observer)
 {
+    Subsystem.OnInstanceAdded.Remove(Observer.Added);
+    Subsystem.OnInstanceRemoving.Remove(Observer.Removing);
     Subsystem.OnOutboundReadyDelegate.Remove(Observer.Outbound);
     Subsystem.OnAfterStepDelegate.Remove(Observer.AfterStep);
 }
@@ -168,6 +171,23 @@ void FLuauFlowEditorVisLog::Attach(UWorld* World)
     {
         return;
     }
+    for (uint32 Key : Subsystem->GetRuntimeKeys())
+        if (auto* Current = Subsystem->FindRuntime(Key)) AttachInstance(*Current);
+    auto& Root = Observers.FindChecked(Subsystem);
+    Root.Added = Subsystem->OnInstanceAdded.AddRaw(this, &FLuauFlowEditorVisLog::AttachInstance);
+    Root.Removing = Subsystem->OnInstanceRemoving.AddRaw(this, &FLuauFlowEditorVisLog::DetachInstance);
+}
+
+void FLuauFlowEditorVisLog::DetachInstance(ULuauFlowSubsystem& Instance)
+{
+    if (auto* State = Observers.Find(&Instance)) Detach(Instance, *State);
+    Observers.Remove(&Instance);
+}
+
+void FLuauFlowEditorVisLog::AttachInstance(ULuauFlowSubsystem& Instance)
+{
+    auto* Subsystem = &Instance;
+    if (Observers.Contains(Subsystem)) return;
     auto& Observer = Observers.Add(Subsystem);
     Observer.Outbound = Subsystem->OnOutboundReadyDelegate.AddWeakLambda(Subsystem,
         [this, Subsystem](const uint8* Data, uint32 Size, uint32 Count, uint32 Frame)
@@ -186,8 +206,8 @@ void FLuauFlowEditorVisLog::Attach(UWorld* World)
         {
             State.bFaultLogged = true;
             State.RuntimeId = Subsystem->GetRuntimeId();
-            UE_VLOG(Subsystem->GetWorld(), LogLuauFlowVis, Error, TEXT("LuauFlow runtime Faulted (last completed frame %u)"),
-                State.LastFrame);
+            UE_VLOG(Subsystem->GetWorld(), LogLuauFlowVis, Error, TEXT("LuauFlow [%u/%llu] Faulted (last completed frame %u)"),
+                Subsystem->GetRuntimeKey(), State.RuntimeId, State.LastFrame);
         }
     });
 }
@@ -205,6 +225,7 @@ void FLuauFlowEditorVisLog::RecordFrame(ULuauFlowSubsystem& Subsystem, const uin
     auto& Observer = Observers.FindChecked(&Subsystem);
     if (Observer.RuntimeId != Subsystem.GetRuntimeId())
     {
+        Observer.Proxy.Reset();
         Observer.RuntimeId = Subsystem.GetRuntimeId();
         Observer.GhostDrops = 0;
         Observer.bFaultLogged = false;
@@ -237,7 +258,7 @@ void FLuauFlowEditorVisLog::RecordFrame(ULuauFlowSubsystem& Subsystem, const uin
         return (Resolved.IsZero() ? LuauFlow::ToUE(Target) : Resolved).GetHostType() != ELuauFlowHostType::Mass;
     };
 
-    const auto Actors = FindBoundActors(*World);
+    const auto Actors = FindBoundActors(*World, Subsystem);
     const auto OwnerFor = [&](uint64 Id) -> UObject*
     {
         if (AActor* const* Actor = Actors.Find(Id))
@@ -248,7 +269,8 @@ void FLuauFlowEditorVisLog::RecordFrame(ULuauFlowSubsystem& Subsystem, const uin
         {
             if (!Observer.Proxy.IsValid())
             {
-                Observer.Proxy.Reset(NewObject<ULuauFlowVisLogProxy>(World, TEXT("LuauFlowVisLog")));
+                const FName Name(*FString::Printf(TEXT("LuauFlowVisLog_%u_%llu"), Subsystem.GetRuntimeKey(), Subsystem.GetRuntimeId()));
+                Observer.Proxy.Reset(NewObject<ULuauFlowVisLogProxy>(World, Name));
             }
             return Observer.Proxy.Get();
         }
@@ -444,6 +466,8 @@ void FLuauFlowEditorVisLog::RecordFrame(ULuauFlowSubsystem& Subsystem, const uin
         }
     }
 
+    UE_VLOG(World, LogLuauFlowVis, Verbose, TEXT("Runtime key=%u id=%llu frame=%u outbound=%u bytes"),
+        Subsystem.GetRuntimeKey(), Subsystem.GetRuntimeId(), Frame, Size);
     const uint64 Drops = Subsystem.GetDebugGhostDrops();
     if (Drops > Observer.GhostDrops && Filter.IsEmpty())
     {

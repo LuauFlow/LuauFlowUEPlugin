@@ -18,6 +18,12 @@ struct LUAUFLOWMASS_API FMassLuauFlowFragment : public FMassFragment
     FLuauFlowHandle Handle;
 
     UPROPERTY(Transient)
+    uint32 RuntimeKey = 0;
+
+    UPROPERTY(Transient)
+    uint64 RuntimeId = 0;
+
+    UPROPERTY(Transient)
     uint16 HostEpoch = 0;
 
     UPROPERTY(Transient)
@@ -31,6 +37,9 @@ struct LUAUFLOWMASS_API FMassLuauFlowConfigSharedFragment : public FMassConstSha
 
     UPROPERTY(EditAnywhere, Category = LuauFlow)
     FString ScriptModule;
+
+    UPROPERTY(EditAnywhere, Category = LuauFlow)
+    uint32 RuntimeKey = 0;
 
     UPROPERTY(EditAnywhere, Category = LuauFlow)
     FName ExecutorId;

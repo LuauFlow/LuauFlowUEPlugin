@@ -55,8 +55,9 @@ bool ULuauFlowGASBridge::BindToFlowEntity()
     UnbindFromFlowEntity();
     UWorld* World = GetWorld();
     AActor* Owner = GetOwner();
-    ULuauFlowGASSubsystem* Subsystem = World ? World->GetSubsystem<ULuauFlowGASSubsystem>() : nullptr;
-    ULuauFlowComponent* Component = Owner ? Owner->FindComponentByClass<ULuauFlowComponent>() : nullptr;
+    ULuauFlowComponent* Component = nullptr;
+    if (!ULuauFlowComponent::ResolveOwnerBinding(Owner, Component)) return false;
+    auto* Subsystem = Component ? ULuauFlowGASSubsystem::Find(World, Component->GetBindingRuntimeKey()) : nullptr;
     return Subsystem && Component && Subsystem->RegisterBridge(*Component, *this);
 }
 
@@ -450,6 +451,9 @@ bool ULuauFlowGASBridge::ApplyEffectToTarget(const ActorGAS::ApplyEffectToTarget
     {
         return false;
     }
+    ULuauFlowComponent* Binding = nullptr;
+    if (!ULuauFlowComponent::ResolveOwnerBinding(Target, Binding) ||
+        (Binding && Binding->GetBindingRuntimeKey() != Subsystem->GetRuntimeKey())) return false;
     UAbilitySystemComponent* TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
     if (!IsValid(TargetASC) || TargetASC->GetWorld() != World)
     {

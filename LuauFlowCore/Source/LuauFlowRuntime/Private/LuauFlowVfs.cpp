@@ -100,7 +100,7 @@ bool ULuauFlowSubsystem::ConfigureVfs(FString& OutError)
     return true;
 }
 
-bool ULuauFlowSubsystem::ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
+lf::ScriptReadResult ULuauFlowSubsystem::ReadScript(void* Context, const char* VirtualPath, std::uint8_t** OutData,
     std::size_t* OutSize, bool* bOutBytecode, lf::VfsFreeFn* OutFree)
 {
     auto& Subsystem = *static_cast<ULuauFlowSubsystem*>(Context);
@@ -111,55 +111,58 @@ bool ULuauFlowSubsystem::ReadScript(void* Context, const char* VirtualPath, std:
         Request.Equals(TEXT("@luauflow-gen/deterministic_verified.manifest"), ESearchCase::CaseSensitive) ||
         Request.Equals(TEXT("@luauflow-gen/numeric_verified.manifest"), ESearchCase::CaseSensitive);
     // The core probes bytecode first. Loose-source builds load the current .luau files.
-    if (bBytecodeOnly != (bBytecode || bManifest))
+    const bool bLegacy = Subsystem.ScriptLoad == lf::ScriptLoadPolicy::Legacy;
+    if ((bBytecodeOnly && !bBytecode && !bManifest) ||
+        (!bBytecodeOnly && bLegacy && (bBytecode || bManifest)))
     {
-        return false;
+        return lf::ScriptReadResult::Missing;
     }
 
     // The core supplies a canonical, registered @alias path with relative segments resolved.
     int32 Slash = INDEX_NONE;
     if (!Request.FindChar(TEXT('/'), Slash) || Slash < 2)
     {
-        return false;
+        return lf::ScriptReadResult::Error;
     }
     const FString Alias = Request.Mid(1, Slash - 1);
     const FString* Root = Subsystem.VfsRoots.Find(Alias);
     if (!Root)
     {
-        return false;
+        return lf::ScriptReadResult::Error;
     }
 
     const FString RelativePath = Request.Mid(Slash + 1);
-    const FString Path = bManifest ? Subsystem.BytecodeDirectory / RelativePath :
+    const FString Path = bManifest && bBytecodeOnly ? Subsystem.BytecodeDirectory / RelativePath :
         bBytecodeOnly ? Subsystem.BytecodeDirectory / Alias / RelativePath : *Root / RelativePath;
 
     LLM_SCOPE_BYTAG(LuauFlow);
     TUniquePtr<FArchive> File(IFileManager::Get().CreateFileReader(*Path));
     if (!File)
     {
-        return false;
+        return IFileManager::Get().FileExists(*Path) ? lf::ScriptReadResult::Error : lf::ScriptReadResult::Missing;
     }
     const int64 Size = File->TotalSize();
-    if (Size < 0 || static_cast<uint64>(Size) > MAX_uint32)
+    if (Size < 0 || static_cast<uint64>(Size) > MAX_uint32 ||
+        (Subsystem.ModuleSizeLimit && static_cast<uint64>(Size) > Subsystem.ModuleSizeLimit))
     {
-        return false;
+        return lf::ScriptReadResult::Error;
     }
     uint8* Data = static_cast<uint8*>(FMemory::Malloc(static_cast<SIZE_T>(FMath::Max<int64>(Size, 1))));
     if (!Data)
     {
-        return false;
+        return lf::ScriptReadResult::Error;
     }
     File->Serialize(Data, Size);
     if (File->IsError())
     {
         FreeScript(nullptr, Data);
-        return false;
+        return lf::ScriptReadResult::Error;
     }
     *OutData = Data;
     *OutSize = static_cast<std::size_t>(Size);
     *bOutBytecode = bBytecode;
     *OutFree = &FreeScript;
-    return true;
+    return lf::ScriptReadResult::Found;
 }
 
 void ULuauFlowSubsystem::FreeScript(void*, std::uint8_t* Data)

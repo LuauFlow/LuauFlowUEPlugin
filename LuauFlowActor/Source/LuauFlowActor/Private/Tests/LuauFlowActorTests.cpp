@@ -357,6 +357,43 @@ bool ReceiveRepNotify(ULuauFlowComponent& Component, FName PropertyName)
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorInstanceIsolation, "LuauFlow.Actor.InstanceIsolation", ActorTestFlags)
+
+bool FLuauFlowActorInstanceIsolation::RunTest(const FString&)
+{
+    FActorTestDriver Secondary;
+    const FActorTestScript Script(MovementScript);
+    FActorTestWorld World;
+    if (!TestTrue(TEXT("Boot default instance"), Script.bSaved && World.Boot(&Script))) return false;
+    auto* Other = World.Flow->CreateRuntime(5);
+    if (!TestNotNull(TEXT("Create secondary"), Other)) return false;
+    FLuauFlowWorldConfig Config = World.Flow->GetWorldConfig();
+    if (!TestTrue(TEXT("Boot secondary"), Other->RegisterStepDriverProvider(Secondary) && Other->BootWithConfig(Config))) return false;
+    const auto FirstExecutor = MakeShared<FTestExecutor>(*World.Flow);
+    const auto SecondExecutor = MakeShared<FTestExecutor>(*Other);
+    auto* First = World.SpawnComponent();
+    auto* Second = World.SpawnComponent();
+    Second->RuntimeKey = 5;
+    First->BindIntentExecutor(FirstExecutor);
+    Second->BindIntentExecutor(SecondExecutor);
+    World.StartComponent(*First);
+    World.StartComponent(*Second);
+    TestTrue(TEXT("Instance-local IDs may collide"), First->GetHandle().IsValid() && First->GetHandle() == Second->GetHandle());
+    if (!TestTrue(TEXT("Both clocks advance"), World.Driver.Step() && Secondary.Step()) ||
+        !TestTrue(TEXT("One task per world"), FirstExecutor->Tickets.Num() == 1 && SecondExecutor->Tickets.Num() == 1)) return false;
+    TestTrue(TEXT("Scoped tickets"), FirstExecutor->Tickets[0].GetRuntimeId() != SecondExecutor->Tickets[0].GetRuntimeId());
+    auto* Unbound = NewObject<ULuauFlowComponent>(Second->GetOwner());
+    Unbound->RuntimeKey = 0;
+    Second->GetOwner()->AddInstanceComponent(Unbound);
+    ULuauFlowComponent* Selected = nullptr;
+    TestTrue(TEXT("Live binding wins over differently configured siblings"),
+        ULuauFlowComponent::ResolveOwnerBinding(Second->GetOwner(), Selected) && Selected == Second);
+    TestTrue(TEXT("Destroy only secondary"), World.Flow->DestroyRuntime(5));
+    TestTrue(TEXT("Only default remains bound"), First->GetHandle().IsValid() && !Second->GetHandle().IsValid());
+    TestNull(TEXT("Unknown host has no fallback"), ULuauFlowActorSubsystem::Find(World.World, 5));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowActorExecutorRouting, "LuauFlow.Actor.ExecutorRoutingAndFailFast", ActorTestFlags)
 
 bool FLuauFlowActorExecutorRouting::RunTest(const FString&)

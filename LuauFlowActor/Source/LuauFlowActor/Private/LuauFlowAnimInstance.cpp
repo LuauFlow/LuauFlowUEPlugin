@@ -31,16 +31,16 @@ void ULuauFlowAnimInstance::CaptureAnimSnapshotOnGameThread()
     }
 
     Snapshot.State = Component->SyncedState;
-    const UWorld* World = Owner->GetWorld();
+    UWorld* World = Owner->GetWorld();
     if (!World)
     {
         return;
     }
-    const ULuauFlowSubsystem* Flow = World->GetSubsystem<ULuauFlowSubsystem>();
+    const ULuauFlowSubsystem* Flow = ULuauFlowSubsystem::Find(World, Component->GetBindingRuntimeKey());
     const AActor* Target = nullptr;
     if (Flow && Flow->ShouldRunVM())
     {
-        const ULuauFlowActorSubsystem* Actors = World->GetSubsystem<ULuauFlowActorSubsystem>();
+        const ULuauFlowActorSubsystem* Actors = ULuauFlowActorSubsystem::Find(World, Component->GetBindingRuntimeKey());
         if (Actors && Snapshot.State.LookAt.GetEntityId() != 0)
         {
             Target = Actors->ResolveActorByEntityId(Snapshot.State.LookAt.GetEntityId());

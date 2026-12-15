@@ -35,6 +35,18 @@ public:
     bool ShouldCreateSubsystem(UObject* Outer) const override;
     void Initialize(FSubsystemCollectionBase& Collection) override;
     void Deinitialize() override;
+    ULuauFlowActorSubsystem* EnsureInstance(ULuauFlowSubsystem& RuntimeContext);
+    static ULuauFlowActorSubsystem* Find(const UWorld* World, uint32 Key);
+    uint32 GetRuntimeKey() const { return InstanceKey; }
+private:
+    void AttachInstance();
+    static bool CanOwnComponent(const ULuauFlowComponent& Component, uint32 Key);
+    void AddInstance(ULuauFlowSubsystem& RuntimeContext);
+    void RemoveInstance(ULuauFlowSubsystem& RuntimeContext);
+    UPROPERTY(Transient)
+    TMap<uint32, TObjectPtr<ULuauFlowActorSubsystem>> Instances;
+    uint32 InstanceKey = 0;
+public:
 
     bool RegisterExecutorFactory(FName ExecutorId, FLuauFlowActorExecutorFactory Factory);
 

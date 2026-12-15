@@ -9,6 +9,8 @@
 #include "luauflow/buffer.hpp"
 #include "LuauFlowMassSubsystem.generated.h"
 
+class ULuauFlowSubsystem;
+
 class FLuauFlowMassDispatcher;
 class FLuauFlowMassQueryProvider;
 struct FMassProcessingPhaseManager;
@@ -37,11 +39,21 @@ public:
     void Initialize(FSubsystemCollectionBase& Collection) override;
     void OnWorldEndPlay(UWorld& InWorld) override;
     void Deinitialize() override;
+    static ULuauFlowMassSubsystem* Find(const UWorld* World, uint32 Key);
+    uint32 GetRuntimeKey() const { return InstanceKey; }
+private:
+    void AttachInstance();
+    void AddInstance(ULuauFlowSubsystem& RuntimeContext);
+    void RemoveInstance(ULuauFlowSubsystem& RuntimeContext);
+    UPROPERTY(Transient)
+    TMap<uint32, TObjectPtr<ULuauFlowMassSubsystem>> Instances;
+    uint32 InstanceKey = 0;
+public:
 
     // Register executors and query access before the Mass processing graph is configured.
     bool RegisterExecutor(FName ExecutorId, TSharedPtr<ILuauFlowMassIntentExecutor> Executor);
     bool RegisterMassQueryFragment(const UScriptStruct& FragmentType, EMassFragmentAccessScope Scope);
-    const FLuauFlowMassAccessRegistry& GetAccessRegistry() const { return AccessRegistry; }
+    const FLuauFlowMassAccessRegistry& GetAccessRegistry() const { return AccessOwner ? AccessOwner->AccessRegistry : AccessRegistry; }
     // Stop and retire the old Mass graph before registering access for its replacement.
     bool UnfreezeFragmentAccessForRebuild();
 
@@ -108,6 +120,8 @@ private:
     TUniquePtr<FPhaseDriver> PhaseDriver;
     TUniquePtr<FLuauFlowMassDispatcher> Dispatcher;
     TUniquePtr<FLuauFlowMassQueryProvider> QueryProvider;
+    UPROPERTY(Transient)
+    TObjectPtr<ULuauFlowMassSubsystem> AccessOwner;
     FLuauFlowMassAccessRegistry AccessRegistry;
     TMap<FName, TSharedPtr<ILuauFlowMassIntentExecutor>> Executors;
     TMap<uint64, FMassLogicalEntityBinding> Bindings;

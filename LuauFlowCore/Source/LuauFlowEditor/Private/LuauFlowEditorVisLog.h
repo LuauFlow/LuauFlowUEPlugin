@@ -20,6 +20,8 @@ public:
 private:
     struct FObserver
     {
+        FDelegateHandle Added;
+        FDelegateHandle Removing;
         FDelegateHandle Outbound;
         FDelegateHandle AfterStep;
         TStrongObjectPtr<ULuauFlowVisLogProxy> Proxy;
@@ -32,6 +34,8 @@ private:
     void OnWorldInitialized(UWorld* World, const UWorld::InitializationValues);
     void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
     void Attach(UWorld* World);
+    void AttachInstance(ULuauFlowSubsystem& Instance);
+    void DetachInstance(ULuauFlowSubsystem& Instance);
     void Detach(ULuauFlowSubsystem& Subsystem, FObserver& Observer);
     void RecordFrame(ULuauFlowSubsystem& Subsystem, const uint8* Data, uint32 Size, uint32 Count, uint32 Frame);
 

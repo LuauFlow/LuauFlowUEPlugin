@@ -81,7 +81,7 @@ bool FLuauFlowMassQueryProvider::ReadPosition(const ULuauFlowMassSubsystem& Mass
         }
         return false;
     }
-    if (!Mass.PhaseContext || !Mass.AccessRegistry.Allows(*FTransformFragment::StaticStruct(),
+    if (!Mass.PhaseContext || !Mass.GetAccessRegistry().Allows(*FTransformFragment::StaticStruct(),
         EMassFragmentAccessScope::Indirect, EMassFragmentAccess::ReadOnly))
     {
         return false;

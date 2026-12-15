@@ -243,63 +243,71 @@ void UMassLuauFlowGatherProcessor::ConfigureQueries(const TSharedRef<FMassEntity
 void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context)
 {
     UWorld* World = Manager.GetWorld();
-    auto* Flow = UWorld::GetSubsystem<ULuauFlowSubsystem>(World);
-    if (!Flow || !Flow->ShouldRunVM() || Flow->IsDeterministicExecution() ||
-        Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor)
+    auto* Root = ULuauFlowSubsystem::Find(World, 0);
+    if (!Root) return;
+    for (uint32 RuntimeKey : Root->GetRuntimeKeys())
     {
-        return;
-    }
-    auto* Mass = UWorld::GetSubsystem<ULuauFlowMassSubsystem>(World);
-    lf::InboundStaging* Staging = Mass ? Mass->GetInboundStaging() : nullptr;
-    if (!Staging)
-    {
-        return;
-    }
-
-    FGatherReceipts Receipts(*Staging);
-    Movement.ParallelForEachEntityChunk(Context, [&Receipts](FMassExecutionContext& Chunk)
-    {
-        const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
-        const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
-        auto Moves = Chunk.GetMutableFragmentView<FMassLuauFlowStandardMoveFragment>();
-        auto Targets = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
-        for (auto It = Chunk.CreateEntityIterator(); It; ++It)
+        auto* Flow = ULuauFlowSubsystem::Find(World, RuntimeKey);
+        if (!Flow || !Flow->ShouldRunVM() || Flow->IsDeterministicExecution() ||
+            Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor)
         {
-            auto& Move = Moves[It];
-            auto& Target = Targets[It];
-            if (Move.ActiveMoveToken != 0 && CanGather(Bindings[It]))
+            continue;
+        }
+        auto* Mass = ULuauFlowMassSubsystem::Find(World, RuntimeKey);
+        lf::InboundStaging* Staging = Mass ? Mass->GetInboundStaging() : nullptr;
+        if (!Staging)
+        {
+            continue;
+        }
+
+        const uint64 Generation = Flow->GetRuntimeId();
+        FGatherReceipts Receipts(*Staging);
+        Movement.ParallelForEachEntityChunk(Context, [&Receipts, Generation, RuntimeKey](FMassExecutionContext& Chunk)
+        {
+            const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
+            const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
+            auto Moves = Chunk.GetMutableFragmentView<FMassLuauFlowStandardMoveFragment>();
+            auto Targets = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
+            for (auto It = Chunk.CreateEntityIterator(); It; ++It)
             {
-                Target.DistanceToGoal = static_cast<float>(FVector::Dist(Transforms[It].GetTransform().GetLocation(), Target.Center));
-                if (Target.DistanceToGoal <= Target.SlackRadius)
+                if (Bindings[It].RuntimeKey != RuntimeKey || Bindings[It].RuntimeId != Generation) continue;
+                auto& Move = Moves[It];
+                auto& Target = Targets[It];
+                if (Move.ActiveMoveToken != 0 && CanGather(Bindings[It]))
                 {
-                    Receipts.Complete(Move.ActiveMoveToken, Move.ActiveMoveTicket);
+                    Target.DistanceToGoal = static_cast<float>(FVector::Dist(Transforms[It].GetTransform().GetLocation(), Target.Center));
+                    if (Target.DistanceToGoal <= Target.SlackRadius)
+                    {
+                        Receipts.Complete(Move.ActiveMoveToken, Move.ActiveMoveTicket);
+                    }
                 }
             }
-        }
-    }, FMassEntityQuery::EParallelExecutionFlags::Force);
+        }, FMassEntityQuery::EParallelExecutionFlags::Force);
 
-    const float DeltaTime = Context.GetDeltaTimeSeconds();
-    Actions.ParallelForEachEntityChunk(Context, [&Receipts, DeltaTime](FMassExecutionContext& Chunk)
-    {
-        const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
-        auto States = Chunk.GetMutableFragmentView<FMassLuauFlowActionStateFragment>();
-        for (auto It = Chunk.CreateEntityIterator(); It; ++It)
+        const float DeltaTime = Context.GetDeltaTimeSeconds();
+        Actions.ParallelForEachEntityChunk(Context, [&Receipts, DeltaTime, RuntimeKey, Generation](FMassExecutionContext& Chunk)
         {
-            auto& Action = States[It];
-            if (Action.ActiveActionToken != 0 && CanGather(Bindings[It]))
+            const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
+            auto States = Chunk.GetMutableFragmentView<FMassLuauFlowActionStateFragment>();
+            for (auto It = Chunk.CreateEntityIterator(); It; ++It)
             {
-                Action.ActionRemainingTime = FMath::Max(0.0f, Action.ActionRemainingTime - DeltaTime);
-                if (Action.ActionRemainingTime <= 0.0f)
+                if (Bindings[It].RuntimeKey != RuntimeKey || Bindings[It].RuntimeId != Generation) continue;
+                auto& Action = States[It];
+                if (Action.ActiveActionToken != 0 && CanGather(Bindings[It]))
                 {
-                    Receipts.Complete(Action.ActiveActionToken, Action.ActiveActionTicket);
+                    Action.ActionRemainingTime = FMath::Max(0.0f, Action.ActionRemainingTime - DeltaTime);
+                    if (Action.ActionRemainingTime <= 0.0f)
+                    {
+                        Receipts.Complete(Action.ActiveActionToken, Action.ActiveActionTicket);
+                    }
                 }
             }
-        }
-    }, FMassEntityQuery::EParallelExecutionFlags::Force);
+        }, FMassEntityQuery::EParallelExecutionFlags::Force);
 
-    if (Receipts.Failed())
-    {
-        Flow->FaultRuntime(TEXT("LuauFlow Mass Gather could not stage an action receipt"));
+        if (Receipts.Failed())
+        {
+            Flow->FaultRuntime(TEXT("LuauFlow Mass Gather could not stage an action receipt"));
+        }
     }
 }
 

@@ -48,6 +48,7 @@ public:
 
     TSharedPtr<ILuauFlowVirtualIntentExecutor> Executor;
 
+    uint32 RuntimeKey = 0;
     bool Start(UWorld* World);
     bool PostSignal(FName SignalName, int32 Param = 0, FLuauFlowHandle Other = {});
     bool WriteInboundRaw(uint16 MessageId, const void* Payload, uint16 Size);

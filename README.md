@@ -73,6 +73,12 @@ Merge the entries you need into the `Plugins` array in your `.uproject` file. A 
 
 Use one layout per ISM component and let VAT own the custom data. To switch layouts, use a separate component or leave the old one empty for a visualization update. Stationary ISMs with external ID tracking retain the old width if you remove all instances and add replacements in the same frame. On a layout mismatch the new rows receive zeros, or no data if the old width is zero.
 
+## Multiple runtimes in one UWorld
+
+Use the Phase 7 sources with the matching Core. `World->GetSubsystem<ULuauFlowSubsystem>()` owns the registry. Existing calls target key 0. Reserve a context with `CreateRuntime(7)`, configure its `OnConfigureRuntimeDelegate`, then call `BootWithConfig`. Unknown keys fail lookup. `RestartRuntime(7)` renews the generation. `DestroyRuntime(7)` releases only that context.
+
+Set the matching `RuntimeKey` on Actor components, Virtual bindings and Mass traits. GAS uses the bound component. Mass shares graph access declarations. Unbind before changing instances. Rebind stays within a runtime. If producers are active, retry reset or destruction at a game-thread barrier outside Mass processing. Use `luauflow.PIEInstance` and `luauflow.RuntimeKey` for PIE debugging and reload. Log the key and local RuntimeId together. Replicate only the stable key agreed by the project.
+
 ## Watchdog and PIE load diagnostics
 
 Development builds allow 2000 ms for Boot, 1000 ms for hot reload preparation and 50 ms for regular frames. The first frame inherits the regular limit. For a large initial Mass spawn, run these commands before starting PIE to extend only the first frame and log load timings.

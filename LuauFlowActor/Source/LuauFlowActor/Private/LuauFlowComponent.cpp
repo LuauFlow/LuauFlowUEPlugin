@@ -23,17 +23,40 @@ lf::BufferStatus PostInbound(ULuauFlowSubsystem& Flow, FLuauFlowHandle Handle, c
     return Flow.WriteInboundRaw(T::MessageId, Handle, &Payload, T::WireSize, Producer);
 }
 
-ULuauFlowActorSubsystem* GetActorSubsystem(const UActorComponent& Component)
+ULuauFlowActorSubsystem* GetActorSubsystem(const ULuauFlowComponent& Component)
 {
     const UWorld* World = Component.GetWorld();
-    return World ? World->GetSubsystem<ULuauFlowActorSubsystem>() : nullptr;
+    return ULuauFlowActorSubsystem::Find(World, Component.GetBindingRuntimeKey());
 }
 
-ULuauFlowSubsystem* GetFlowSubsystem(const UActorComponent& Component)
+ULuauFlowSubsystem* GetFlowSubsystem(const ULuauFlowComponent& Component)
 {
-    const UWorld* World = Component.GetWorld();
-    return World ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
+    return ULuauFlowSubsystem::Find(Component.GetWorld(), Component.GetBindingRuntimeKey());
 }
+}
+
+bool ULuauFlowComponent::ResolveOwnerBinding(const AActor* Actor, ULuauFlowComponent*& Out)
+{
+    Out = nullptr;
+    if (!Actor) return true;
+    TInlineComponentArray<ULuauFlowComponent*> Components;
+    Actor->GetComponents(Components);
+    ULuauFlowComponent* Configured = nullptr;
+    bool bConflict = false;
+    for (auto* Current : Components)
+    {
+        if (Current->GetHandle().IsValid())
+        {
+            if (Out) { Out = nullptr; return false; }
+            Out = Current;
+        }
+        else if (!Configured) Configured = Current;
+        else if (Configured->GetBindingRuntimeKey() != Current->GetBindingRuntimeKey()) bConflict = true;
+    }
+    if (Out) return true;
+    if (bConflict) return false;
+    Out = Configured;
+    return true;
 }
 
 ULuauFlowComponent::ULuauFlowComponent()
@@ -232,6 +255,13 @@ lf::BufferStatus ULuauFlowComponent::SubmitActionDone(const FLuauFlowActionTicke
     return Flow ? Flow->SubmitActionDone(Ticket, Result) : lf::BufferStatus::Busy;
 }
 
+bool ULuauFlowComponent::CanCommitMigrationTarget() const
+{
+    return !Handle.IsValid() && BoundExecutor && IsRegistered() && !IsBeingDestroyed() &&
+        IsValid(GetOwner()) && !GetOwner()->IsActorBeingDestroyed() &&
+        ULuauFlowActorSubsystem::CanOwnComponent(*this, GetBindingRuntimeKey());
+}
+
 bool ULuauFlowComponent::PrepareForMigrationTarget(FLuauFlowHandle IncomingHandle)
 {
     check(IsInGameThread());
@@ -242,6 +272,7 @@ bool ULuauFlowComponent::PrepareForMigrationTarget(FLuauFlowHandle IncomingHandl
         const AActor* Owner = GetOwner();
         return IsValid(this) && IsRegistered() && !IsBeingDestroyed() && IsValid(Owner) &&
             !Owner->IsActorBeingDestroyed() && !Handle.IsValid() && Actors && !Actors->bClearingRecords &&
+            Actors->CanOwnComponent(*this, Actors->GetRuntimeKey()) &&
             Actors->GetWorld() == GetWorld() && Actors->FlowSubsystem &&
             Actors->FlowSubsystem->GetVMState() == ELuauFlowVMState::Running &&
             !Actors->Entities.Contains(EntityId) &&
@@ -267,7 +298,8 @@ bool ULuauFlowComponent::GetMigrationSourceHandle(FLuauFlowHandle& OutHandle, ui
     OutHandle = {};
     OutHostEpoch = 0;
     const ULuauFlowActorSubsystem* Actors = GetActorSubsystem(*this);
-    const FLuauFlowActorEntityRecord* Record = Actors && !Actors->bClearingRecords && GetEventRuntime()
+    const FLuauFlowActorEntityRecord* Record = Actors && !Actors->bClearingRecords &&
+            Actors->CanOwnComponent(*this, Actors->GetRuntimeKey()) && GetEventRuntime()
         ? Actors->FindLiveRecord(Handle) : nullptr;
     if (!Record || Record->VisualComponent.Get() != this || Record->HostEpoch != HostEpoch)
     {

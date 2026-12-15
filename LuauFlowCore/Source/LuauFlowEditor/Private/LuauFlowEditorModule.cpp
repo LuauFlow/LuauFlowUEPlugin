@@ -37,6 +37,25 @@ const FName LuauFlowMenu(TEXT("LevelEditor.MainMenu.Tools.LuauFlow"));
 TAutoConsoleVariable<int32> DapEnable(TEXT("luauflow.dap.Enable"), 0, TEXT("Enable the localhost LuauFlow DAP listener."));
 TAutoConsoleVariable<int32> DapPort(TEXT("luauflow.dap.Port"), 4711, TEXT("TCP loopback port for LuauFlow DAP."));
 
+TAutoConsoleVariable<FString> SelectedRuntime(TEXT("luauflow.RuntimeKey"), TEXT("0"), TEXT("Logical runtime key for PIE reload, types and DAP."));
+TAutoConsoleVariable<int32> SelectedPIE(TEXT("luauflow.PIEInstance"), -1, TEXT("PIE instance for LuauFlow tools (-1 selects all eligible worlds)."));
+
+ULuauFlowSubsystem* SelectedSubsystem(const FWorldContext& Context)
+{
+    const int32 PIE = SelectedPIE.GetValueOnGameThread();
+    if (PIE != -1 && Context.PIEInstance != PIE) return nullptr;
+    const FString Value = SelectedRuntime.GetValueOnGameThread();
+    uint64 Key = 0;
+    if (Value.IsEmpty()) return nullptr;
+    for (TCHAR Digit : Value)
+    {
+        if (Digit < '0' || Digit > '9') return nullptr;
+        Key = Key * 10 + (Digit - '0');
+        if (Key > MAX_uint32) return nullptr;
+    }
+    return ULuauFlowSubsystem::Find(Context.World(), static_cast<uint32>(Key));
+}
+
 enum class ETool { Generate, Sync, Validate, Analyze };
 
 FString Quote(const FString& Path)
@@ -445,7 +464,7 @@ private:
                 UWorld* World = Context.World();
                 if (Context.WorldType == EWorldType::PIE && World && (!OnlyWorld || OnlyWorld == World))
                 {
-                    ULuauFlowSubsystem* Subsystem = World->GetSubsystem<ULuauFlowSubsystem>();
+                    ULuauFlowSubsystem* Subsystem = SelectedSubsystem(Context);
                     if (Subsystem && Subsystem->GetVMState() == ELuauFlowVMState::Running)
                     {
                         Subsystems.Add(Subsystem);
@@ -502,7 +521,13 @@ private:
             FString Path = FPaths::ConvertRelativePathToFull(Change.Filename);
             FPaths::NormalizeFilename(Path);
             FPaths::CollapseRelativeDirectories(Path);
-            ChangedScripts.Add(MoveTemp(Path));
+            for (auto* Flow : RunningPIE())
+            {
+                auto& Pending = ChangedScripts.FindOrAdd(Flow);
+                if (Pending.Generation != Flow->GetRuntimeId()) Pending.Paths.Reset();
+                Pending.Generation = Flow->GetRuntimeId();
+                Pending.Paths.Add(Path);
+            }
             ReloadAfter = FPlatformTime::Seconds() + 0.15;
         }
     }
@@ -559,11 +584,13 @@ private:
             {
                 continue;
             }
+            const auto* Pending = ChangedScripts.Find(Subsystem);
+            if (!Pending || Pending->Generation != Subsystem->GetRuntimeId()) continue;
             TArray<FString> Modules;
             for (const auto& Root : Subsystem->GetScriptRoots())
             {
                 const FString Prefix = Root.Value + TEXT("/");
-                for (const FString& Path : ChangedScripts)
+                for (const FString& Path : Pending->Paths)
                 {
                     if (FPaths::IsUnderDirectory(Path, Root.Value))
                     {
@@ -594,7 +621,7 @@ private:
             {
                 UWorld* World = Context.World();
                 ULuauFlowSubsystem* Flow = World && World->WorldType == EWorldType::PIE
-                    ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
+                    ? SelectedSubsystem(Context) : nullptr;
                 if (Flow && (Flow->GetVMState() == ELuauFlowVMState::Running || Flow->GetVMState() == ELuauFlowVMState::DebugPaused))
                 {
                     Worlds.Add(Flow);
@@ -620,6 +647,7 @@ private:
 
     void OnEndPIE(bool)
     {
+        ChangedScripts.Reset();
         if (DebugServer)
         {
             DebugServer->EndSession();
@@ -629,6 +657,13 @@ private:
     void TickDebugger()
     {
         const int32 RequestedPort = DapEnable.GetValueOnGameThread() ? DapPort.GetValueOnGameThread() : 0;
+        if (LastRuntime != SelectedRuntime.GetValueOnGameThread() || LastPIE != SelectedPIE.GetValueOnGameThread())
+        {
+            if (DebugServer) DebugServer->EndSession();
+            ChangedScripts.Reset();
+            LastRuntime = SelectedRuntime.GetValueOnGameThread();
+            LastPIE = SelectedPIE.GetValueOnGameThread();
+        }
         if (RequestedPort != LastDapPort)
         {
             DebugServer.Reset();
@@ -705,11 +740,18 @@ private:
     FTSTicker::FDelegateHandle Ticker;
     FDelegateHandle EndPIE;
     TUniquePtr<LuauFlowEditor::IDebugServer> DebugServer;
+    FString LastRuntime;
+    int32 LastPIE = -1;
     int32 LastDapPort = 0;
     TMap<FString, FDelegateHandle> Watches;
     TMap<FString, FDelegateHandle> ScriptWatches;
     TSet<TWeakObjectPtr<ULuauFlowSubsystem>> ObservedReloads;
-    TSet<FString> ChangedScripts;
+    struct FPendingScripts
+    {
+        uint64 Generation = 0;
+        TSet<FString> Paths;
+    };
+    TMap<TWeakObjectPtr<ULuauFlowSubsystem>, FPendingScripts> ChangedScripts;
     IConsoleObject* ReloadCommand = nullptr;
     double ReloadAfter = 0;
     double NotifyAfter = 0;

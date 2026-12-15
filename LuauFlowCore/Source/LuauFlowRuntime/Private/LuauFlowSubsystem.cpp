@@ -1,5 +1,6 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 #include "LuauFlowSubsystem.h"
+#include "LuauFlowUEConvert.h"
 
 #include "Engine/Level.h"
 #include "Engine/World.h"
@@ -20,6 +21,11 @@
 #include <string>
 #include <type_traits>
 #include <vector>
+
+namespace
+{
+thread_local bool GLuauFlowDriving = false;
+}
 
 class FLuauFlowStepTickFunction final : public FTickFunction, public ILuauFlowStepDriver
 {
@@ -392,6 +398,90 @@ bool FLuauFlowRuntimeBootContext::RegisterQueryProvider(ILuauFlowQueryProvider* 
     return Subsystem.RegisterQueryProvider(Provider);
 }
 
+bool FLuauFlowRuntimeBootContext::SetPolicy(const lf::RuntimePolicy& Policy)
+{
+    if (!Subsystem.Runtime || !Subsystem.Runtime->SetPolicy(Policy)) return false;
+    Subsystem.ScriptLoad = Policy.Load;
+    Subsystem.ModuleSizeLimit = Policy.Limits.MaxModuleBytes;
+    return true;
+}
+
+uint32 FLuauFlowRuntimeBootContext::GetRuntimeKey() const { return Subsystem.GetRuntimeKey(); }
+
+ULuauFlowSubsystem* ULuauFlowSubsystem::Find(UWorld* World, uint32 Key)
+{
+    auto* Root = World ? World->GetSubsystem<ULuauFlowSubsystem>() : nullptr;
+    return Root ? Root->FindRuntime(Key) : nullptr;
+}
+
+ULuauFlowSubsystem* ULuauFlowSubsystem::FindRuntime(uint32 Key) const
+{
+    if (!IsInGameThread() || bDeinitializing) return nullptr;
+    if (InstanceKey == Key) return const_cast<ULuauFlowSubsystem*>(this);
+    if (InstanceKey != 0) return Find(GetWorld(), Key);
+    return Instances.FindRef(Key).Get();
+}
+
+bool ULuauFlowSubsystem::IsCurrent(const FLuauFlowRuntimeEntityRef& Ref) const
+{
+    return IsInGameThread() && Runtime && Runtime->IsCurrent({Ref.RuntimeId, LuauFlow::FromUE(Ref.Entity)});
+}
+
+ULuauFlowSubsystem* ULuauFlowSubsystem::CreateRuntime(uint32 Key)
+{
+    if (!IsInGameThread() || InstanceKey || !Key || Instances.Contains(Key) || bEditingRegistry ||
+        bDeinitializing || GLuauFlowDriving || !HostsIdle()) return nullptr;
+    TGuardValue<bool> Guard(bEditingRegistry, true);
+    auto* Instance = NewObject<ULuauFlowSubsystem>(GetWorld(), NAME_None, RF_Transient);
+    Instance->InstanceKey = Key;
+    Instance->OrderedKeys[0] = Key;
+    Instances.Add(Key, Instance);
+    OrderedKeys.Add(Key);
+    OrderedKeys.Sort();
+    OnInstanceAdded.Broadcast(*Instance);
+    return Instance;
+}
+
+bool ULuauFlowSubsystem::RestartRuntime(uint32 Key)
+{
+    auto* Instance = FindRuntime(Key);
+    if (!Instance || GLuauFlowDriving || bEditingRegistry) return false;
+    const auto Config = Instance->InitialConfig;
+    return Instance->ResetRuntime() && Instance->BootWithConfig(Config);
+}
+
+bool ULuauFlowSubsystem::DestroyRuntime(uint32 Key)
+{
+    if (!IsInGameThread() || InstanceKey || bEditingRegistry || GLuauFlowDriving) return false;
+    if (!Key) return ResetRuntime();
+    auto* Instance = Instances.FindRef(Key).Get();
+    if (!Instance || Instance->bHotReloading || Instance->bResettingRuntime || Instance->bInStep ||
+        Instance->bNotifyingUnavailable || Instance->VMState == ELuauFlowVMState::Booting ||
+        !Instance->DestroyingEntities.IsEmpty() || !Instance->HostsIdle()) return false;
+    TGuardValue<bool> Guard(bEditingRegistry, true);
+    Instance->Deinitialize();
+    OnInstanceRemoving.Broadcast(*Instance);
+    Instances.Remove(Key);
+    OrderedKeys.RemoveSingle(Key);
+    return true;
+}
+
+void ULuauFlowSubsystem::OrderTickDrivers()
+{
+    auto* Root = Find(GetWorld(), 0);
+    if (!Root || Root->Instances.IsEmpty()) return;
+    TArray<ULuauFlowSubsystem*, TInlineAllocator<4>> Earlier;
+    for (uint32 Key : Root->GetRuntimeKeys())
+    {
+        auto* Instance = Root->FindRuntime(Key);
+        if (!Instance || !Instance->DefaultStepDriver || Instance->ActiveDriver != Instance->DefaultStepDriver.Get()) continue;
+        // A disabled, reset or destroyed intermediate tick must not break the remaining order.
+        for (auto* Previous : Earlier)
+            Instance->DefaultStepDriver->AddPrerequisite(Previous, *Previous->DefaultStepDriver);
+        Earlier.Add(Instance);
+    }
+}
+
 bool ULuauFlowSubsystem::RegisterQueryProvider(ILuauFlowQueryProvider* Provider)
 {
     if (!Runtime || !Provider)
@@ -530,6 +620,18 @@ void ULuauFlowSubsystem::Deinitialize()
 void ULuauFlowSubsystem::FinishDeinitialize()
 {
     bPendingShutdown = false;
+    if (InstanceKey == 0)
+    {
+        TGuardValue<bool> Guard(bEditingRegistry, true);
+        for (auto& Pair : Instances)
+        {
+            Pair.Value->Deinitialize();
+            OnInstanceRemoving.Broadcast(*Pair.Value);
+        }
+        Instances.Reset();
+        OnInstanceAdded.Clear();
+        OnInstanceRemoving.Clear();
+    }
     NotifyRuntimeUnavailable(ELuauFlowRuntimeUnavailableReason::WorldTeardown);
     if (Runtime)
     {
@@ -545,19 +647,29 @@ void ULuauFlowSubsystem::FinishDeinitialize()
     OnConfigureRuntimeDelegate.Clear();
     OnRuntimeStartedDelegate.Clear();
     OnRuntimeResetDelegate.Clear();
+    OnCheckHostIdle.Clear();
     OnRuntimeUnavailableDelegate.Clear();
     OnBeforeStepDelegate.Clear();
     OnAfterStepDelegate.Clear();
     OnOutboundReadyDelegate.Clear();
     OnHotReloadCompleteDelegate.Clear();
-    Super::Deinitialize();
+    if (InstanceKey == 0) Super::Deinitialize();
+}
+
+bool ULuauFlowSubsystem::HostsIdle()
+{
+    if (bCheckingHosts) return false;
+    TGuardValue<bool> Guard(bCheckingHosts, true);
+    bool bIdle = true;
+    OnCheckHostIdle.Broadcast(bIdle);
+    return bIdle;
 }
 
 bool ULuauFlowSubsystem::ResetRuntime()
 {
     check(IsInGameThread());
     if (bInStep || bHotReloading || bDeinitializing || bResettingRuntime || bNotifyingUnavailable ||
-        VMState == ELuauFlowVMState::Booting || !DestroyingEntities.IsEmpty())
+        VMState == ELuauFlowVMState::Booting || !DestroyingEntities.IsEmpty() || !HostsIdle())
     {
         return false;
     }
@@ -781,11 +893,14 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     check(IsInGameThread());
     if (bDeinitializing || bInStep || bResettingRuntime || bNotifyingUnavailable ||
         !DestroyingEntities.IsEmpty() || VMState == ELuauFlowVMState::Booting ||
-        VMState == ELuauFlowVMState::Running || VMState == ELuauFlowVMState::DebugPaused)
+        VMState == ELuauFlowVMState::Running || VMState == ELuauFlowVMState::DebugPaused || !HostsIdle())
     {
         return false;
     }
 
+    InitialConfig = Config;
+    ScriptLoad = lf::ScriptLoadPolicy::Legacy;
+    ModuleSizeLimit = 0;
     VMState = ELuauFlowVMState::Booting;
     ReleaseRuntime();
     if (bDeinitializing)
@@ -889,7 +1004,7 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     const FTCHARToUTF8 EntryModule(*WorldConfig.EntryModule);
     NativeConfig.EntryModule = EntryModule.Get();
     NativeConfig.Alloc = &Allocate;
-    NativeConfig.ReadScript = &ReadScript;
+    NativeConfig.ReadScriptEx = &ReadScript;
     NativeConfig.Log = &Log;
     NativeConfig.OnOutboundReady = &OnOutboundReady;
     NativeConfig.UserData = this;
@@ -925,6 +1040,7 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     ActiveDriverId = SelectedDriver->GetDriverId();
     LastManualGCRequest = LuauFlow::RuntimeConsole::GetManualGCRequest();
     ActiveDriver->OnSelected(this, FLuauFlowStepDriverToken(RuntimeId, ActiveDriverId));
+    OrderTickDrivers();
     if (bDeinitializing)
     {
         return false;
@@ -1209,6 +1325,8 @@ bool ULuauFlowSubsystem::AdvanceFrame(uint32 LogicalFrameIndex, double LogicDelt
 {
     SCOPE_CYCLE_COUNTER(STAT_LuauFlow_Step);
     TRACE_CPUPROFILER_EVENT_SCOPE(LuauFlow_Step);
+    if (GLuauFlowDriving) return false;
+    TGuardValue<bool> Driving(GLuauFlowDriving, true);
     TGuardValue<bool> Stepping(bInStep, true);
     OnBeforeStepDelegate.Broadcast();
     if (VMState != ELuauFlowVMState::Running)
@@ -1258,6 +1376,8 @@ bool ULuauFlowSubsystem::ResumeDebugStepInternal(ELuauFlowDebugResume Mode)
     {
         return false;
     }
+    if (GLuauFlowDriving) return false;
+    TGuardValue<bool> Driving(GLuauFlowDriving, true);
     TGuardValue<bool> Stepping(bInStep, true);
     OnBeforeStepDelegate.Broadcast();
     if (VMState != ELuauFlowVMState::DebugPaused)

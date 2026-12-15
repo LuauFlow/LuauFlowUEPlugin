@@ -73,6 +73,12 @@ python ../LuauFlow/Tools/SyncToUE.py --plugin-dir "$plugin" --build-luau
 
 同一 ISM 组件只使用一种布局，VAT 独占自定义数据写入。切换布局请拆分组件，或先清空实例并等一次可视化更新完成。对使用外部 ID 跟踪的静态 ISM，同一帧移除全部旧实例再添加新实例时仍按原宽度处理。布局冲突时新增行填零，原有宽度为零时跳过写入。
 
+## 同一 UWorld 的多个 Runtime
+
+Phase 7 源码与对应版本的 Core 配套使用。`World->GetSubsystem<ULuauFlowSubsystem>()` 管理实例，原有接口继续访问键 0。用 `CreateRuntime(7)` 预留上下文，在其 `OnConfigureRuntimeDelegate` 中配置策略，再调用 `BootWithConfig`。显式查找未配置的键返回空。`RestartRuntime(7)` 更新运行世代，`DestroyRuntime(7)` 只销毁该上下文。
+
+Actor 组件、Virtual Binding 与 Mass Trait 的 `RuntimeKey` 必须对应目标实例。GAS 使用实际绑定的组件，Mass 共享处理图的访问声明。切换实例须先解绑，重绑只在同一实例内进行。生产者活跃时，等到处理作用域外的 GT 栅栏再重试重置或销毁。PIE 使用 `luauflow.PIEInstance` 和 `luauflow.RuntimeKey` 选择调试与热重载目标。运行时诊断应同时记录键与本机 RuntimeId。网络只传项目约定的稳定键。
+
 ## Watchdog 与 PIE 加载诊断
 
 开发环境默认给 Boot 2000 ms、热重载准备 1000 ms、常规帧 50 ms。首帧默认继承常规帧预算。若项目集中生成大量 Mass 实体，可在进入 PIE 前执行以下命令，单独放宽首帧预算并记录加载耗时。
