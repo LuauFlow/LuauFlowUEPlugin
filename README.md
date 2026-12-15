@@ -97,7 +97,11 @@ Later frames keep the regular limit. Use `luauflow.watchdog.FirstStepMs -1` to i
 - [Getting started and protocol generation](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/03-Getting-Started.md)
 - [Luau scripting](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/04-Luau-Scripting.md)
 - [Unreal Engine integration and host selection](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/05-UE-Integration.md)
-- [Deterministic simulation and advanced tools](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/06-Advanced-Topics.md)
+- [Multi-runtime bindings and lifecycle](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/05-UE-Integration.md#instances)
+- [UE editor tools](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/05-UE-Integration.md#tools)
+- [Bytecode, cooking and release](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/05-UE-Integration.md#cook)
+- [Advanced topics · Isolation and policies](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/07-Advanced-Topics.md#isolation)
+- [Deterministic simulation and replay](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/en/07-Advanced-Topics.md#determinism)
 
 ---
 

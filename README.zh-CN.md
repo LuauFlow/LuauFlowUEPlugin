@@ -97,7 +97,11 @@ luauflow.watchdog.LogTimings 1
 - [快速开始与协议生成](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/03-Getting-Started.md)
 - [Luau 脚本](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/04-Luau-Scripting.md)
 - [UE 接入与宿主选择](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md)
-- [确定性模拟与高级工具](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/06-Advanced-Topics.md)
+- [多 Runtime 绑定与生命周期](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md#instances)
+- [UE 编辑器工具链](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md#tools)
+- [字节码、Cook 与发布](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/05-UE-Integration.md#cook)
+- [高级主题 · 隔离与策略](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/07-Advanced-Topics.md#isolation)
+- [确定性模拟与回放](https://github.com/LuauFlow/LuauFlow/blob/main/UserGuide/zh-CN/07-Advanced-Topics.md#determinism)
 
 ---
 
