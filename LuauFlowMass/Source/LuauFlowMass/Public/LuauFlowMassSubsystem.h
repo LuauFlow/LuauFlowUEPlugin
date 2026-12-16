@@ -136,5 +136,7 @@ private:
     FMassExecutionContext* PhaseContext = nullptr;
     FLuauFlowHandle ObservedDespawn;
     bool bInOutOfPhaseStep = false;
+    // Observing a running instance does not install its Boot-only callbacks.
+    bool bHostConfigured = false;
     bool bClearingBindings = false;
 };

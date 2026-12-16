@@ -369,7 +369,26 @@ bool FLuauFlowActorInstanceIsolation::RunTest(const FString&)
     World.Flow->OnInstanceAdded.RemoveAll(World.Actors);
     World.Flow->OnInstanceRemoving.RemoveAll(World.Actors);
     auto* Other = World.Flow->CreateRuntime(5);
+    // Optional adapters such as ActorGAS can call EnsureInstance on our behalf.
+    // Delay this notification for every subscriber to model a genuinely late host.
+    FOnLuauFlowInstance SavedSubscribers;
+    Swap(SavedSubscribers, World.Flow->OnInstanceAdded);
+    auto* Running = World.Flow->CreateRuntime(9);
+    Swap(SavedSubscribers, World.Flow->OnInstanceAdded);
+    FLuauFlowWorldConfig Initial;
+    Initial.StepDriverMode = ELuauFlowStepDriver::DefaultWorldTick;
+    Initial.EntitySpawnPolicy = ELuauFlowEntitySpawnPolicy::ExternalCommandOnly;
+    Initial.CompletionAuthority = ELuauFlowCompletionAuthority::ProjectSimulation;
+    if (!TestTrue(TEXT("Boot before Actor subscription"), Running && Running->BootWithConfig(Initial))) return false;
     World.Actors->ObserveRuntimes();
+    World.Flow->OnInstanceAdded.Broadcast(*Running);
+    auto* Missed = ULuauFlowActorSubsystem::Find(World.World, 9);
+    if (!TestTrue(TEXT("Actor creation requires Boot callbacks"), Missed &&
+        !Missed->CreateLogicalEntity(MovementModule, 0).IsValid())) return false;
+    if (!TestTrue(TEXT("Restart with Actor adapter"), Running->ResetRuntime() && Running->BootWithConfig(Initial))) return false;
+    const auto Created = Missed->CreateLogicalEntity(MovementModule, 0);
+    if (!TestTrue(TEXT("Actor accepts entities after restart"), Created.IsValid() &&
+        Missed->DestroyLogicalEntity(Created, 0) && World.Flow->DestroyRuntime(9))) return false;
     if (!TestNotNull(TEXT("Create secondary"), Other)) return false;
     auto* Late = ULuauFlowActorSubsystem::Find(World.World, 5);
     if (!TestNotNull(TEXT("Late Actor adapter"), Late)) return false;

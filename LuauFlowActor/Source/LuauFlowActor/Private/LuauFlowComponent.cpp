@@ -257,7 +257,8 @@ lf::BufferStatus ULuauFlowComponent::SubmitActionDone(const FLuauFlowActionTicke
 
 bool ULuauFlowComponent::CanCommitMigrationTarget() const
 {
-    return !Handle.IsValid() && BoundExecutor && IsRegistered() && !IsBeingDestroyed() &&
+    const ULuauFlowActorSubsystem* Actors = GetActorSubsystem(*this);
+    return Actors && Actors->bHostConfigured && !Handle.IsValid() && BoundExecutor && IsRegistered() && !IsBeingDestroyed() &&
         IsValid(GetOwner()) && !GetOwner()->IsActorBeingDestroyed() &&
         ULuauFlowActorSubsystem::CanOwnComponent(*this, GetBindingRuntimeKey());
 }
@@ -271,7 +272,7 @@ bool ULuauFlowComponent::PrepareForMigrationTarget(FLuauFlowHandle IncomingHandl
     {
         const AActor* Owner = GetOwner();
         return IsValid(this) && IsRegistered() && !IsBeingDestroyed() && IsValid(Owner) &&
-            !Owner->IsActorBeingDestroyed() && !Handle.IsValid() && Actors && !Actors->bClearingRecords &&
+            !Owner->IsActorBeingDestroyed() && !Handle.IsValid() && Actors && Actors->bHostConfigured && !Actors->bClearingRecords &&
             Actors->CanOwnComponent(*this, Actors->GetRuntimeKey()) &&
             Actors->GetWorld() == GetWorld() && Actors->FlowSubsystem &&
             Actors->FlowSubsystem->GetVMState() == ELuauFlowVMState::Running &&

@@ -99,5 +99,7 @@ private:
     TObjectPtr<ULuauFlowSubsystem> FlowSubsystem;
     FDelegateHandle ConfigureRuntimeHandle;
     FDelegateHandle UnavailableHandle;
+    // Set only by this adapter's successful Boot callback for the active generation.
+    bool bHostConfigured = false;
     bool bClearingRecords = false;
 };

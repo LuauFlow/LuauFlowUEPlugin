@@ -341,6 +341,7 @@ void ULuauFlowActorSubsystem::Deinitialize()
 
 void ULuauFlowActorSubsystem::ClearRecords()
 {
+    bHostConfigured = false;
     TGuardValue<bool> Clearing(bClearingRecords, true);
     const TMap<uint64, FLuauFlowActorEntityRecord> OldRecords = MoveTemp(Entities);
     LookAtObservers.Reset();
@@ -386,7 +387,8 @@ void ULuauFlowActorSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& Boot
         FActorQueryProvider ActorQueries(*this);
         if (!BootContext.RegisterQueryProvider(&ActorQueries))
         {
-            UE_LOG(LogLuauFlow, Error, TEXT("LuauFlowActor could not register its built-in queries"));
+            BootContext.RejectConfiguration(TEXT("LuauFlowActor could not register its built-in queries"));
+            return;
         }
     }
     for (const TUniquePtr<FRegisteredQueryProvider>& Provider : QueryProviders)
@@ -401,6 +403,7 @@ void ULuauFlowActorSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& Boot
             UE_LOG(LogLuauFlow, Warning, TEXT("LuauFlowActor rejected an invalid or duplicate query provider"));
         }
     }
+    bHostConfigured = true;
 }
 
 bool ULuauFlowActorSubsystem::RegisterExecutorFactory(FName ExecutorId, FLuauFlowActorExecutorFactory Factory)
@@ -469,7 +472,7 @@ bool ULuauFlowActorSubsystem::CanOwnComponent(const ULuauFlowComponent& Componen
 FLuauFlowHandle ULuauFlowActorSubsystem::BindComponentToNewEntity(ULuauFlowComponent& Component, uint32 Seed)
 {
     check(IsInGameThread());
-    if (bClearingRecords || !FlowSubsystem || !FlowSubsystem->ShouldRunVM() ||
+    if (!bHostConfigured || bClearingRecords || !FlowSubsystem || !FlowSubsystem->ShouldRunVM() ||
         FlowSubsystem->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto ||
         !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || Component.Handle.IsValid())
     {
@@ -507,7 +510,7 @@ FLuauFlowHandle ULuauFlowActorSubsystem::CreateLogicalEntity(const FString& Scri
 FLuauFlowHandle ULuauFlowActorSubsystem::CreateEntityRecord(const FString& ScriptModule, uint32 SpawnFlags,
     TSharedPtr<ILuauFlowActorIntentExecutor> Executor, uint32 Seed)
 {
-    if (bClearingRecords || !FlowSubsystem || FlowSubsystem->GetVMState() != ELuauFlowVMState::Running)
+    if (!bHostConfigured || bClearingRecords || !FlowSubsystem || FlowSubsystem->GetVMState() != ELuauFlowVMState::Running)
     {
         return {};
     }
@@ -548,7 +551,7 @@ bool ULuauFlowActorSubsystem::AttachVisualComponent(FLuauFlowHandle Handle, ULua
 {
     check(IsInGameThread());
     const FLuauFlowActorEntityRecord* Live = FindLiveRecord(Handle);
-    if (!Live || !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle) ||
+    if (!bHostConfigured || !Live || !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle) ||
         (Live->VisualComponent.IsValid() && Live->VisualComponent.Get() != &Component))
     {
         return false;
@@ -690,7 +693,7 @@ bool ULuauFlowActorSubsystem::RegisterMigratedComponent(FLuauFlowHandle Handle, 
     ULuauFlowComponent& Component, const FLuauFlowSyncedState* OptionalState)
 {
     check(IsInGameThread());
-    if (bClearingRecords || !FlowSubsystem || Handle.GetHostType() != ELuauFlowHostType::Actor ||
+    if (!bHostConfigured || bClearingRecords || !FlowSubsystem || Handle.GetHostType() != ELuauFlowHostType::Actor ||
         FlowSubsystem->IsDestroyPending(Handle.GetEntityId()) ||
         !CanOwnComponent(Component, InstanceKey) || Component.GetWorld() != GetWorld() || (Component.Handle.IsValid() && Component.Handle != Handle))
     {

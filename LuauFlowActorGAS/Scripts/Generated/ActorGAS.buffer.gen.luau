@@ -11,6 +11,16 @@ M.SchemaHashLo = 0x01F8520E
 M.SchemaHashHi = 0x0E8D6E0E
 M.Deterministic = false
 M.Imports = table.freeze({ "Core" })
+M.MessageNames = table.freeze({
+    "GameplayTagChanged",
+    "GameplayEventReceived",
+    "AbilityScriptStarted",
+    "TryActivateAbility",
+    "CancelAbility",
+    "ApplyEffect",
+    "AbilityScriptFinished",
+    "ApplyEffectToTarget",
+} :: { string })
 M.Id = table.freeze({
     GameplayTagChanged = 0x1201,
     GameplayEventReceived = 0x1202,

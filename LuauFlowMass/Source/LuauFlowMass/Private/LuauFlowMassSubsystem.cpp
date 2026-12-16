@@ -159,6 +159,7 @@ void ULuauFlowMassSubsystem::AttachInstance()
     });
     Flow->OnRuntimeUnavailableDelegate.AddWeakLambda(this, [this](uint64 Generation, ELuauFlowRuntimeUnavailableReason)
     {
+        bHostConfigured = false;
         auto* Manager = TryGetEntityManager();
         if (!Manager || !Manager->IsProcessing() || PhaseContext)
         {
@@ -218,20 +219,25 @@ void ULuauFlowMassSubsystem::Deinitialize()
 
 void ULuauFlowMassSubsystem::ConfigureRuntime(FLuauFlowRuntimeBootContext& BootContext)
 {
+    bHostConfigured = false;
     if (!BootContext.RegisterHostDispatcher(lf::HostType::Mass, Dispatcher.Get()))
     {
-        UE_LOG(LogLuauFlow, Error, TEXT("LuauFlow Mass could not register its host dispatcher"));
+        BootContext.RejectConfiguration(TEXT("LuauFlow Mass could not register its host dispatcher"));
+        return;
     }
     if (!BootContext.RegisterBeforeDestroyEntity(ELuauFlowHostType::Mass,
         FOnLuauFlowBeforeDestroyEntity::CreateUObject(this, &ULuauFlowMassSubsystem::BeforeDestroyEntity)))
     {
         BootContext.RejectConfiguration(TEXT("LuauFlow Mass could not register its entity cleanup callback"));
+        return;
     }
     if (!BootContext.GetWorldConfig().bDeterministicExecution.GetValue() &&
         !BootContext.RegisterQueryProvider(QueryProvider.Get()))
     {
-        UE_LOG(LogLuauFlow, Error, TEXT("LuauFlow Mass could not register its query provider"));
+        BootContext.RejectConfiguration(TEXT("LuauFlow Mass could not register its query provider"));
+        return;
     }
+    bHostConfigured = true;
 }
 
 bool ULuauFlowMassSubsystem::RegisterExecutor(FName ExecutorId, TSharedPtr<ILuauFlowMassIntentExecutor> Executor)
@@ -278,7 +284,7 @@ FMassEntityManager* ULuauFlowMassSubsystem::TryGetEntityManager() const
 
 lf::InboundStaging* ULuauFlowMassSubsystem::GetInboundStaging() const
 {
-    return Flow ? Flow->GetInboundStaging() : nullptr;
+    return bHostConfigured && Flow ? Flow->GetInboundStaging() : nullptr;
 }
 
 const FMassLogicalEntityBinding* ULuauFlowMassSubsystem::FindBinding(FLuauFlowHandle Handle) const
@@ -309,7 +315,7 @@ TSharedPtr<ILuauFlowMassIntentExecutor> ULuauFlowMassSubsystem::PrepareMigration
 {
     check(IsInGameThread());
     const FMassEntityManager* Manager = TryGetEntityManager();
-    if (bClearingBindings || !Manager || Manager->IsProcessing() || !Manager->IsEntityActive(Entity) ||
+    if (!bHostConfigured || bClearingBindings || !Manager || Manager->IsProcessing() || !Manager->IsEntityActive(Entity) ||
         !Manager->DoesEntityHaveElement<FMassLuauFlowTag>(Entity))
     {
         return nullptr;
@@ -375,7 +381,7 @@ bool ULuauFlowMassSubsystem::InstallMigratedBinding(FLuauFlowHandle NewHandle, u
 {
     check(IsInGameThread());
     FMassEntityManager* Manager = TryGetEntityManager();
-    if (bClearingBindings || !Flow || !Executor || !SupportsStaging(*Executor) || !Manager || Manager->IsProcessing() ||
+    if (!bHostConfigured || bClearingBindings || !Flow || !Executor || !SupportsStaging(*Executor) || !Manager || Manager->IsProcessing() ||
         !Manager->IsEntityActive(Entity) || !Manager->DoesEntityHaveElement<FMassLuauFlowMigratingTag>(Entity) ||
         !Manager->DoesEntityHaveElement<FMassLuauFlowTag>(Entity) || Bindings.Contains(NewHandle.GetEntityId()))
     {
@@ -406,7 +412,7 @@ bool ULuauFlowMassSubsystem::InstallMigratedBinding(FLuauFlowHandle NewHandle, u
 FLuauFlowHandle ULuauFlowMassSubsystem::CreateBinding(const FString& ScriptModule, uint32 SpawnFlags, FName ExecutorId,
     FMassEntityHandle VisualEntity, uint32 Seed)
 {
-    if (bClearingBindings || !Flow || Flow->GetVMState() != ELuauFlowVMState::Running)
+    if (!bHostConfigured || bClearingBindings || !Flow || Flow->GetVMState() != ELuauFlowVMState::Running)
     {
         return {};
     }
@@ -469,7 +475,7 @@ bool ULuauFlowMassSubsystem::BindVisualEntity(FLuauFlowHandle Handle, FMassEntit
 {
     check(IsInGameThread());
     FMassLogicalEntityBinding* Binding = FindBindingMutable(Handle);
-    return !bClearingBindings && Flow && Flow->GetVMState() == ELuauFlowVMState::Running &&
+    return bHostConfigured && !bClearingBindings && Flow && Flow->GetVMState() == ELuauFlowVMState::Running &&
         Flow->GetEntitySpawnPolicy() == ELuauFlowEntitySpawnPolicy::ExternalCommandOnly && Binding &&
         Attach(*Binding, VisualEntity);
 }
@@ -554,6 +560,7 @@ void ULuauFlowMassSubsystem::Unbind(FMassLogicalEntityBinding Binding)
 
 void ULuauFlowMassSubsystem::ClearBindings()
 {
+    bHostConfigured = false;
     if (bClearingBindings)
     {
         return;
@@ -574,7 +581,7 @@ void ULuauFlowMassSubsystem::ObserveSpawn(FMassEntityHandle Entity, FMassLuauFlo
     const FMassLuauFlowConfigSharedFragment& Config)
 {
     check(IsInGameThread());
-    if (Config.RuntimeKey != InstanceKey || bClearingBindings || !Flow || !Flow->ShouldRunVM() ||
+    if (!bHostConfigured || Config.RuntimeKey != InstanceKey || bClearingBindings || !Flow || !Flow->ShouldRunVM() ||
         Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto || Fragment.Handle.IsValid())
     {
         return;
@@ -599,7 +606,7 @@ void ULuauFlowMassSubsystem::ObserveSpawn(FMassEntityHandle Entity, FMassLuauFlo
 void ULuauFlowMassSubsystem::BindExistingEntities()
 {
     FMassEntityManager* Manager = TryGetEntityManager();
-    if (!Manager || Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto)
+    if (!bHostConfigured || !Manager || Flow->GetEntitySpawnPolicy() != ELuauFlowEntitySpawnPolicy::HostLifecycleAuto)
     {
         return;
     }
@@ -735,6 +742,7 @@ void ULuauFlowMassSubsystem::RefreshPositionSnapshot(const FMassEntityManager& M
 
 void ULuauFlowMassSubsystem::PrepareFrame()
 {
+    if (!bHostConfigured) return;
     FMassEntityManager* Manager = TryGetEntityManager();
     if (!Manager || PhaseContext)
     {
@@ -753,6 +761,7 @@ void ULuauFlowMassSubsystem::PrepareFrame()
 
 void ULuauFlowMassSubsystem::FinishFrame()
 {
+    if (!bHostConfigured && !bInOutOfPhaseStep) return;
     FMassEntityManager* Manager = TryGetEntityManager();
     if (!Manager)
     {

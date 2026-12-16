@@ -26,6 +26,8 @@ bool FLuauFlowMassInstanceIsolation::RunTest(const FString&)
     auto* Running = Root->CreateRuntime(43);
     FLuauFlowWorldConfig Initial;
     Initial.StepDriverMode = ELuauFlowStepDriver::DefaultWorldTick;
+    Initial.EntitySpawnPolicy = ELuauFlowEntitySpawnPolicy::ExternalCommandOnly;
+    Initial.CompletionAuthority = ELuauFlowCompletionAuthority::ProjectSimulation;
     if (!TestTrue(TEXT("Boot before Mass subscription"), Running && Running->BootWithConfig(Initial))) return false;
     const uint64 RunningId = Running->GetRuntimeId();
     auto* Booting = Root->CreateRuntime(44);
@@ -36,13 +38,24 @@ bool FLuauFlowMassInstanceIsolation::RunTest(const FString&)
     Booting->OnConfigureRuntimeDelegate.Remove(AddDuringBoot);
     TestTrue(TEXT("Late attachment leaves the active VM intact"),
         ULuauFlowMassSubsystem::Find(World, 43) && Running->GetRuntimeId() == RunningId);
+    for (uint32 LateKey : {43u, 44u})
+    {
+        auto* Late = ULuauFlowMassSubsystem::Find(World, LateKey);
+        if (!TestTrue(TEXT("Late adapter waits for Boot"), Late && !Late->GetInboundStaging() &&
+            !Late->CreateLogicalEntity(TEXT("@mass-test/task"), 0, NAME_None).IsValid())) return false;
+    }
     auto* Secondary = ULuauFlowMassSubsystem::Find(World, 42);
     if (!TestTrue(TEXT("Mass contexts"), Child && Primary && Secondary && Primary != Secondary)) return false;
     TestTrue(TEXT("One world access registry"), &Primary->GetAccessRegistry() == &Secondary->GetAccessRegistry());
     FLuauFlowWorldConfig Config;
     Config.StepDriverMode = ELuauFlowStepDriver::MassPhase;
     if (!TestTrue(TEXT("Late host configures on next boot"), Running->ResetRuntime() &&
-        Running->BootWithConfig(Config) && Root->DestroyRuntime(43))) return false;
+        Running->BootWithConfig(Initial))) return false;
+    auto* Restored = ULuauFlowMassSubsystem::Find(World, 43);
+    const auto Created = Restored->CreateLogicalEntity(TEXT("@mass-test/task"), 0, NAME_None);
+    if (!TestTrue(TEXT("Restart installs dispatcher and cleanup"), Created.IsValid() &&
+        Restored->FindBinding(Created) && Restored->DestroyLogicalEntity(Created, 0) &&
+        !Restored->FindBinding(Created) && Root->DestroyRuntime(43))) return false;
     if (!TestTrue(TEXT("Register deferred driver"), Booting->ResetRuntime() &&
         Booting->BootWithConfig(Config) && Root->DestroyRuntime(44))) return false;
     if (!TestTrue(TEXT("Independent phase providers"), Root->BootWithConfig(Config) && Child->BootWithConfig(Config))) return false;
