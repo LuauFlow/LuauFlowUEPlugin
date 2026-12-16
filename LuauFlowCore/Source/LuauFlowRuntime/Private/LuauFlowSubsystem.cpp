@@ -1048,6 +1048,9 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     NativeConfig.InitialInboundBytes = WorldConfig.InitialInboundBytes;
     NativeConfig.InitialOutboundBytes = WorldConfig.InitialOutboundBytes;
     NativeConfig.MaxBufferBytes = WorldConfig.MaxBufferBytes;
+    const auto& Queues = WorldConfig.QueueConfig;
+    NativeConfig.QueueConfig = {Queues.ControlCapacity, Queues.bEnableWorkerStaging,
+        Queues.StagingShardCount, Queues.StagingRecordsPerShard};
     NativeConfig.MaxVMMemoryMB = WorldConfig.MaxVMMemoryMB;
     const int32 GCStepOverrideKB = LuauFlow::RuntimeConsole::GetGCStepKB();
     NativeConfig.GCStepBudgetKB = GCStepOverrideKB < 0 ? WorldConfig.GCStepBudgetKB : static_cast<uint32>(GCStepOverrideKB);
@@ -1493,6 +1496,12 @@ void ULuauFlowSubsystem::RefreshVMState()
     default:
         break;
     }
+}
+
+lf::RuntimeNativeMemoryStats ULuauFlowSubsystem::GetNativeMemoryStats() const
+{
+    check(IsInGameThread());
+    return Runtime ? Runtime->GetNativeMemoryStats() : lf::RuntimeNativeMemoryStats{};
 }
 
 lf::InboundStaging* ULuauFlowSubsystem::GetInboundStaging()

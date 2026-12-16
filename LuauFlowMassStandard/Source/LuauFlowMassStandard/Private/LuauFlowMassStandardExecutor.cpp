@@ -3,6 +3,7 @@
 
 #include "Engine/World.h"
 #include "LuauFlowMassStandardTypes.h"
+#include "LuauFlowMassStandardProcessors.h"
 #include "LuauFlowMassSubsystem.h"
 #include "LuauFlowRuntimeModule.h"
 #include "LuauFlowSubsystem.h"
@@ -13,6 +14,11 @@
 #include "MassNavigationFragments.h"
 #include "luauflow/generated/CorePresentation.buffer.gen.hpp"
 #include "luauflow/generated/CoreRealtime.buffer.gen.hpp"
+
+uint32 FLuauFlowMassStandardMoveExecutor::GetRequiredStagingShards() const
+{
+    return UMassLuauFlowGatherProcessor::FirstReceiptShard + UMassLuauFlowGatherProcessor::ReceiptShardCount;
+}
 
 namespace
 {
@@ -210,6 +216,12 @@ bool FLuauFlowMassStandardMoveExecutor::ExecuteIntent(FLuauFlowMassDispatchConte
     }
 
     const FLuauFlowActionTicket* HostTicket = HasHostCompletion(Context.Runtime) ? Ticket : nullptr;
+    if (HostTicket)
+    {
+        // A project executor may delegate here without forwarding the staging requirement.
+        const auto* Staging = Context.Runtime.GetInboundStaging();
+        if (!Staging || Staging->GetShardCount() < GetRequiredStagingShards()) return false;
+    }
     if (const auto Move = Message.ReadAs<Realtime::MoveTo>())
     {
         lf::Vec3f Goal;

@@ -24,6 +24,8 @@ class LUAUFLOWMASS_API ILuauFlowMassIntentExecutor
 {
 public:
     virtual ~ILuauFlowMassIntentExecutor() = default;
+    // Called only at binding and migration boundaries, before accepting an action.
+    virtual uint32 GetRequiredStagingShards() const { return 0; }
     virtual void RegisterFragmentAccess(FLuauFlowMassAccessRegistry& Registry) const = 0;
     virtual bool SupportsIntent(uint16 MessageId) const = 0;
 

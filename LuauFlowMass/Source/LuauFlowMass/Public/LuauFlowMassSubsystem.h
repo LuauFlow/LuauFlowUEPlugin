@@ -96,6 +96,7 @@ private:
 
     class FPhaseDriver;
     void ConfigureRuntime(class FLuauFlowRuntimeBootContext& BootContext);
+    bool SupportsStaging(const ILuauFlowMassIntentExecutor& Executor) const;
     void ClearBindings();
     void RegisterPendingPhaseDriver();
     bool bPhaseDriverPending = true;

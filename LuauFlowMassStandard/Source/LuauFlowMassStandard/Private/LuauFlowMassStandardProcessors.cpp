@@ -258,7 +258,7 @@ void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExe
         }
         auto* Mass = ULuauFlowMassSubsystem::Find(World, RuntimeKey);
         lf::InboundStaging* Staging = Mass ? Mass->GetInboundStaging() : nullptr;
-        if (!Staging)
+        if (!Staging || Staging->GetShardCount() < FirstReceiptShard + ReceiptShardCount)
         {
             continue;
         }

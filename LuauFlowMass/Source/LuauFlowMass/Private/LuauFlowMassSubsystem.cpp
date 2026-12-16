@@ -293,6 +293,17 @@ FMassLogicalEntityBinding* ULuauFlowMassSubsystem::FindBindingMutable(FLuauFlowH
     return const_cast<FMassLogicalEntityBinding*>(FindBinding(Handle));
 }
 
+bool ULuauFlowMassSubsystem::SupportsStaging(const ILuauFlowMassIntentExecutor& Executor) const
+{
+    const uint32 Required = Executor.GetRequiredStagingShards();
+    if (!Required) return true;
+    const auto* Staging = GetInboundStaging();
+    if (Staging && Staging->GetShardCount() >= Required) return true;
+    UE_LOG(LogLuauFlow, Warning, TEXT("RuntimeKey %u cannot bind Mass executor. Requires at least %u worker staging shards."),
+        InstanceKey, Required);
+    return false;
+}
+
 TSharedPtr<ILuauFlowMassIntentExecutor> ULuauFlowMassSubsystem::PrepareMigrationTarget(
     FMassEntityHandle Entity, FName ExecutorId, TSharedPtr<ILuauFlowMassIntentExecutor> DirectExecutor) const
 {
@@ -312,8 +323,10 @@ TSharedPtr<ILuauFlowMassIntentExecutor> ULuauFlowMassSubsystem::PrepareMigration
     }
     if (!DirectExecutor)
     {
-        return (AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId);
+        const auto Executor = (AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId);
+        return Executor && SupportsStaging(*Executor) ? Executor : nullptr;
     }
+    if (!SupportsStaging(*DirectExecutor)) return nullptr;
 
     FLuauFlowMassAccessRegistry RequiredAccess;
     DirectExecutor->RegisterFragmentAccess(RequiredAccess);
@@ -362,7 +375,7 @@ bool ULuauFlowMassSubsystem::InstallMigratedBinding(FLuauFlowHandle NewHandle, u
 {
     check(IsInGameThread());
     FMassEntityManager* Manager = TryGetEntityManager();
-    if (bClearingBindings || !Flow || !Executor || !Manager || Manager->IsProcessing() ||
+    if (bClearingBindings || !Flow || !Executor || !SupportsStaging(*Executor) || !Manager || Manager->IsProcessing() ||
         !Manager->IsEntityActive(Entity) || !Manager->DoesEntityHaveElement<FMassLuauFlowMigratingTag>(Entity) ||
         !Manager->DoesEntityHaveElement<FMassLuauFlowTag>(Entity) || Bindings.Contains(NewHandle.GetEntityId()))
     {
@@ -403,12 +416,14 @@ FLuauFlowHandle ULuauFlowMassSubsystem::CreateBinding(const FString& ScriptModul
         return {};
     }
 
+    const auto Executor = (AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId);
+    if (Executor && !SupportsStaging(*Executor)) return {};
     const lf::NameId Script = Flow->InternName(ScriptModule);
     const FLuauFlowHandle Handle = Flow->CreateEntity(ELuauFlowHostType::Mass, Script, SpawnFlags,
         VisualEntity.IsSet() ? VisualEntity.AsNumber() : 0, Seed);
     if (Handle.IsValid())
     {
-        Bindings.Add(Handle.GetEntityId(), FMassLogicalEntityBinding{(AccessOwner ? AccessOwner->Executors : Executors).FindRef(ExecutorId), VisualEntity, Handle, 1});
+        Bindings.Add(Handle.GetEntityId(), FMassLogicalEntityBinding{Executor, VisualEntity, Handle, 1});
     }
     return Handle;
 }

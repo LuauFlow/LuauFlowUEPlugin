@@ -160,6 +160,33 @@ enum class ELuauFlowVMState : uint8
 };
 
 USTRUCT()
+struct LUAUFLOWRUNTIME_API FLuauFlowQueueConfig
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Queues", meta = (ClampMin = "1"))
+    uint32 ControlCapacity = 65536;
+
+    UPROPERTY(EditAnywhere, Category = "Queues")
+    bool bEnableWorkerStaging = true;
+
+    UPROPERTY(EditAnywhere, Category = "Queues", meta = (ClampMin = "1", EditCondition = "bEnableWorkerStaging"))
+    uint32 StagingShardCount = 32;
+
+    UPROPERTY(EditAnywhere, Category = "Queues", meta = (ClampMin = "1", EditCondition = "bEnableWorkerStaging"))
+    uint32 StagingRecordsPerShard = 2048;
+
+    static FLuauFlowQueueConfig ObjectOnly(uint32 Controls = 65536)
+    {
+        FLuauFlowQueueConfig Config;
+        Config.ControlCapacity = Controls;
+        Config.bEnableWorkerStaging = false;
+        Config.StagingShardCount = Config.StagingRecordsPerShard = 0;
+        return Config;
+    }
+};
+
+USTRUCT()
 struct LUAUFLOWRUNTIME_API FLuauFlowWorldConfig
 {
     GENERATED_BODY()
@@ -228,6 +255,9 @@ struct LUAUFLOWRUNTIME_API FLuauFlowWorldConfig
 
     UPROPERTY(EditAnywhere, Category = "Buffers")
     uint32 MaxBufferBytes = 16 * 1024 * 1024;
+
+    UPROPERTY(EditAnywhere, Category = "Buffers")
+    FLuauFlowQueueConfig QueueConfig;
 
     UPROPERTY(EditAnywhere, Category = "Scripts")
     FString EntryModule = TEXT("@luauflow/boot");

@@ -8,6 +8,7 @@ class LUAUFLOWMASSSTANDARD_API FLuauFlowMassStandardMoveExecutor final : public 
 public:
     // Set this ExecutorId on the matching UMassLuauFlowTrait.
     static FName GetExecutorId();
+    uint32 GetRequiredStagingShards() const override;
 
     void RegisterFragmentAccess(FLuauFlowMassAccessRegistry& Registry) const override;
     bool SupportsIntent(uint16 MessageId) const override;

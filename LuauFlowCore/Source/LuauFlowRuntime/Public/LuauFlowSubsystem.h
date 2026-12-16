@@ -178,6 +178,7 @@ public:
     lf::BufferStatus SubmitActionDone(const FLuauFlowActionTicket& Ticket, lf::gen::Core::ActionResult Result);
     // Borrow for the current boot only. Quiesce Mass producers before runtime teardown.
     lf::InboundStaging* GetInboundStaging();
+    lf::RuntimeNativeMemoryStats GetNativeMemoryStats() const;
     uint32 GetActiveActionToken(FLuauFlowHandle Handle) const;
     bool DrainStagingForMigration();
     void FaultRuntime(const FString& Reason);
