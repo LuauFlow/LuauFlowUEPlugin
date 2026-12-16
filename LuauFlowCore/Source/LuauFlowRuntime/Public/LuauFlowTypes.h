@@ -159,6 +159,26 @@ enum class ELuauFlowVMState : uint8
     Faulted
 };
 
+UENUM()
+enum class ELuauFlowGCMode : uint8
+{
+    Adaptive,
+    Fixed
+};
+
+USTRUCT()
+struct LUAUFLOWRUNTIME_API FLuauFlowPerformanceConfig
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Performance")
+    ELuauFlowGCMode GarbageCollection = ELuauFlowGCMode::Adaptive;
+
+    /** Non-deterministic regular frames only. Valid intervals are 1, 8, 16, 32 and 64. */
+    UPROPERTY(EditAnywhere, Category = "Performance")
+    uint32 WatchdogClockInterval = 1;
+};
+
 USTRUCT()
 struct LUAUFLOWRUNTIME_API FLuauFlowQueueConfig
 {
@@ -258,6 +278,9 @@ struct LUAUFLOWRUNTIME_API FLuauFlowWorldConfig
 
     UPROPERTY(EditAnywhere, Category = "Buffers")
     FLuauFlowQueueConfig QueueConfig;
+
+    UPROPERTY(EditAnywhere, Category = "Scripts")
+    FLuauFlowPerformanceConfig PerformanceConfig;
 
     UPROPERTY(EditAnywhere, Category = "Scripts")
     FString EntryModule = TEXT("@luauflow/boot");

@@ -220,6 +220,11 @@ uint64 FLuauFlowQueryContext::GetRuntimeId() const
 
 namespace
 {
+lf::RuntimePerformanceConfig ToNativePerformance(const FLuauFlowPerformanceConfig& Config)
+{
+    return {static_cast<lf::GCMode>(Config.GarbageCollection), Config.WatchdogClockInterval};
+}
+
 FLuauFlowWorldConfig ApplyPreset(const FLuauFlowWorldConfig& Config)
 {
     const bool bCoreDeterministic = Config.ExecutionPreset == ELuauFlowExecutionPreset::CoreDeterministic;
@@ -839,6 +844,11 @@ void ULuauFlowSubsystem::DeselectStepDriver()
 
 bool ULuauFlowSubsystem::ValidateConfig(FString& OutError) const
 {
+    if (!ToNativePerformance(WorldConfig.PerformanceConfig).IsValid())
+    {
+        OutError = TEXT("Unsupported GC mode or WatchdogClockInterval");
+        return false;
+    }
     const ELuauFlowStepDriver StepDriverMode = WorldConfig.StepDriverMode.GetValue();
     if (WorldConfig.ExecutionPreset > ELuauFlowExecutionPreset::Custom ||
         WorldConfig.VMNodePolicy.GetValue() > ELuauFlowVMNodePolicy::AllSimulationNodes ||
@@ -1048,6 +1058,7 @@ bool ULuauFlowSubsystem::BootWithConfig(const FLuauFlowWorldConfig& Config)
     NativeConfig.InitialInboundBytes = WorldConfig.InitialInboundBytes;
     NativeConfig.InitialOutboundBytes = WorldConfig.InitialOutboundBytes;
     NativeConfig.MaxBufferBytes = WorldConfig.MaxBufferBytes;
+    NativeConfig.PerformanceConfig = ToNativePerformance(WorldConfig.PerformanceConfig);
     const auto& Queues = WorldConfig.QueueConfig;
     NativeConfig.QueueConfig = {Queues.ControlCapacity, Queues.bEnableWorkerStaging,
         Queues.StagingShardCount, Queues.StagingRecordsPerShard};

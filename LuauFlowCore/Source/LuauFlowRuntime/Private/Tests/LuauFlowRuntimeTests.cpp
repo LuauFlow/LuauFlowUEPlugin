@@ -268,6 +268,14 @@ bool FLuauFlowConfigValidationTest::RunTest(const FString&)
         TestNull(TEXT("Invalid configuration leaves no native runtime"), Subsystem->GetRuntime());
     };
 
+    AddExpectedErrorPlain(TEXT("Unsupported GC mode or WatchdogClockInterval"), EAutomationExpectedErrorFlags::Contains, 2);
+    FLuauFlowWorldConfig Performance;
+    Performance.PerformanceConfig.WatchdogClockInterval = 3;
+    TestRejected(TEXT("Unsupported sparse interval"), Performance);
+    Performance.PerformanceConfig.WatchdogClockInterval = 1;
+    Performance.PerformanceConfig.GarbageCollection = static_cast<ELuauFlowGCMode>(255);
+    TestRejected(TEXT("Unsupported GC mode"), Performance);
+
     FLuauFlowWorldConfig Deterministic;
     Deterministic.ExecutionPreset = EPreset::CoreDeterministic;
     Deterministic.FixedDtMs = 16;
@@ -1055,6 +1063,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowWatchdogTest, "LuauFlow.Core.WatchdogP
 bool FLuauFlowWatchdogTest::RunTest(const FString&)
 {
     const auto Defaults = ULuauFlowSubsystem::ResolveConfig({});
+    TestEqual(TEXT("Every safepoint by default"), Defaults.PerformanceConfig.WatchdogClockInterval, 1u);
+    TestTrue(TEXT("Adaptive by default"), Defaults.PerformanceConfig.GarbageCollection == ELuauFlowGCMode::Adaptive);
     TestEqual(TEXT("Boot default"), Defaults.BootWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 2000u);
     TestEqual(TEXT("Reload default"), Defaults.HotReloadWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 1000u);
     TestEqual(TEXT("First step inherits regular"), Defaults.FirstStepWatchdogMs.GetValue(), UE_BUILD_SHIPPING ? 0u : 50u);
@@ -1070,6 +1080,8 @@ bool FLuauFlowWatchdogTest::RunTest(const FString&)
         FLuauFlowTestWorld World;
         auto* Flow = World.GetSubsystem();
         Config.ExecutionPreset = ELuauFlowExecutionPreset::ExternalSimulation;
+        Config.PerformanceConfig.GarbageCollection = ELuauFlowGCMode::Fixed;
+        Config.PerformanceConfig.WatchdogClockInterval = 32;
         Config.ScriptRoots.Add(TEXT("wp9-test"), Script.Directory);
         Config.EntryModule = Script.EntryModule;
         if (!TestNotNull(TEXT("Game subsystem"), Flow) ||
@@ -1079,6 +1091,8 @@ bool FLuauFlowWatchdogTest::RunTest(const FString&)
             return false;
         }
         const auto* Native = Flow->GetRuntime();
+        TestEqual(TEXT("Preserve clock sampling"), Flow->GetWorldConfig().PerformanceConfig.WatchdogClockInterval, 32u);
+        TestTrue(TEXT("Preserve fixed GC"), Flow->GetWorldConfig().PerformanceConfig.GarbageCollection == ELuauFlowGCMode::Fixed);
         TestEqual(TEXT("Native Boot budget"), Native->GetBootTimings().BudgetMs, UE_BUILD_SHIPPING ? 0u : Boot);
         TestTrue(TEXT("Run first frame"), Flow->ExecuteStep(Driver.Token, 42, 0.016));
         TestEqual(TEXT("Actual first frame budget"), Native->GetStats().LastStepWatchdogMs, UE_BUILD_SHIPPING ? 0u : First);
