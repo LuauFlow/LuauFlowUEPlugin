@@ -2,6 +2,7 @@
 #pragma once
 
 #include "MassEntityQuery.h"
+#include <atomic>
 #include "MassProcessor.h"
 #include "LuauFlowMassStandardProcessors.generated.h"
 
@@ -48,6 +49,16 @@ public:
     // Other `InboundStaging` producers must use a disjoint range when Gather is active.
     static constexpr uint32 FirstReceiptShard = 16;
     static constexpr uint32 ReceiptShardCount = 16;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    // Borrowed for one synchronous processor invocation. Timed runs leave this null.
+    struct FScanCounts
+    {
+        std::atomic<int32> Movement{0};
+        std::atomic<int32> Actions{0};
+    };
+    FScanCounts* ScanCounts = nullptr;
+#endif
 
 protected:
     void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;

@@ -245,6 +245,9 @@ void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExe
     UWorld* World = Manager.GetWorld();
     auto* Root = ULuauFlowSubsystem::Find(World, 0);
     if (!Root) return;
+#if WITH_DEV_AUTOMATION_TESTS
+    auto* const Audit = ScanCounts;
+#endif
     for (uint32 RuntimeKey : Root->GetRuntimeKeys())
     {
         auto* Flow = ULuauFlowSubsystem::Find(World, RuntimeKey);
@@ -262,8 +265,15 @@ void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExe
 
         const uint64 Generation = Flow->GetRuntimeId();
         FGatherReceipts Receipts(*Staging);
-        Movement.ParallelForEachEntityChunk(Context, [&Receipts, Generation, RuntimeKey](FMassExecutionContext& Chunk)
+        Movement.ParallelForEachEntityChunk(Context, [&Receipts, Generation, RuntimeKey
+#if WITH_DEV_AUTOMATION_TESTS
+            , Audit
+#endif
+        ](FMassExecutionContext& Chunk)
         {
+#if WITH_DEV_AUTOMATION_TESTS
+            if (Audit) Audit->Movement.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
+#endif
             const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
             const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
             auto Moves = Chunk.GetMutableFragmentView<FMassLuauFlowStandardMoveFragment>();
@@ -285,8 +295,15 @@ void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExe
         }, FMassEntityQuery::EParallelExecutionFlags::Force);
 
         const float DeltaTime = Context.GetDeltaTimeSeconds();
-        Actions.ParallelForEachEntityChunk(Context, [&Receipts, DeltaTime, RuntimeKey, Generation](FMassExecutionContext& Chunk)
+        Actions.ParallelForEachEntityChunk(Context, [&Receipts, DeltaTime, RuntimeKey, Generation
+#if WITH_DEV_AUTOMATION_TESTS
+            , Audit
+#endif
+        ](FMassExecutionContext& Chunk)
         {
+#if WITH_DEV_AUTOMATION_TESTS
+            if (Audit) Audit->Actions.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
+#endif
             const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
             auto States = Chunk.GetMutableFragmentView<FMassLuauFlowActionStateFragment>();
             for (auto It = Chunk.CreateEntityIterator(); It; ++It)
