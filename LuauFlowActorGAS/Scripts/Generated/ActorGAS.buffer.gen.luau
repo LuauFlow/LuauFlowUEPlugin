@@ -100,7 +100,12 @@ end
 
 function M.read_GameplayTagChanged(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.GameplayTagChanged], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.GameplayTagChanged], b, o, payload)
+        else
+            payload["Tag"] = buffer.readu32(b, o)
+            payload["NewCount"] = buffer.readi32(b, o + 4)
+        end
         return true
     end
     return M.open_GameplayTagChanged(b, o, payloadSize, payload)
@@ -126,7 +131,13 @@ end
 
 function M.read_GameplayEventReceived(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.GameplayEventReceived], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.GameplayEventReceived], b, o, payload)
+        else
+            payload["EventTag"] = buffer.readu32(b, o)
+            payload["Instigator"] = buffer.readu32(b, o + 4) + buffer.readu16(b, o + 8) * 4294967296
+            payload["Magnitude"] = buffer.readf32(b, o + 12)
+        end
         return true
     end
     return M.open_GameplayEventReceived(b, o, payloadSize, payload)
@@ -165,11 +176,26 @@ function M.validate_TryActivateAbility(b: buffer, o: number, payloadSize: number
 end
 
 function M.write_TryActivateAbility(w: Wire.Writer, target: number, token: number, abilityTag: number): boolean
-    local b, o = Wire.reserve(w, M.Id.TryActivateAbility, 8, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 8 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.TryActivateAbility, 8, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 529024)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, token)
     buffer.writeu32(b, o + 4, abilityTag)
-    Wire.commit(w, 8)
+    w.cursor = o + 8
+    w.count += 1
     return true
 end
 
@@ -178,10 +204,25 @@ function M.validate_CancelAbility(b: buffer, o: number, payloadSize: number): bo
 end
 
 function M.write_CancelAbility(w: Wire.Writer, target: number, abilityTag: number): boolean
-    local b, o = Wire.reserve(w, M.Id.CancelAbility, 4, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 4 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.CancelAbility, 4, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 266881)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, abilityTag)
-    Wire.commit(w, 4)
+    w.cursor = o + 4
+    w.count += 1
     return true
 end
 
@@ -190,11 +231,26 @@ function M.validate_ApplyEffect(b: buffer, o: number, payloadSize: number): bool
 end
 
 function M.write_ApplyEffect(w: Wire.Writer, target: number, effectName: number, level: number): boolean
-    local b, o = Wire.reserve(w, M.Id.ApplyEffect, 8, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 8 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.ApplyEffect, 8, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 529026)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, effectName)
     buffer.writef32(b, o + 4, level)
-    Wire.commit(w, 8)
+    w.cursor = o + 8
+    w.count += 1
     return true
 end
 
@@ -203,12 +259,27 @@ function M.validate_AbilityScriptFinished(b: buffer, o: number, payloadSize: num
 end
 
 function M.write_AbilityScriptFinished(w: Wire.Writer, target: number, result: number, reasonTag: number, outcomeCode: number): boolean
-    local b, o = Wire.reserve(w, M.Id.AbilityScriptFinished, 9, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 9 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.AbilityScriptFinished, 9, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 594563)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu8(b, o, result)
     buffer.writeu32(b, o + 1, reasonTag)
     buffer.writei32(b, o + 5, outcomeCode)
-    Wire.commit(w, 9)
+    w.cursor = o + 9
+    w.count += 1
     return true
 end
 
