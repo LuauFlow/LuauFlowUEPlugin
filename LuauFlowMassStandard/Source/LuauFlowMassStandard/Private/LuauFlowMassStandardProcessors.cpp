@@ -32,16 +32,19 @@ bool CanGather(const FMassLuauFlowFragment& Binding)
     return Binding.Handle.IsValid() && (Binding.Flags & InactiveFlags) == 0;
 }
 
-// Runtime exposes 32 SPSC shards. The standard Gather owns shards 16–31 while enabled.
+// The standard Gather owns SPSC shards 16–31 while enabled.
 // Other host producers must use a disjoint shard range. The lock hands off each of our
 // shards between workers; the Runtime consumer still uses the native SPSC drain.
 class FGatherReceipts
 {
 public:
-    explicit FGatherReceipts(lf::InboundStaging& InStaging) : Staging(InStaging) {}
+    void Reset() { bFailed.store(false, std::memory_order_relaxed); }
 
-    void Complete(uint32& Token, FLuauFlowActionTicket& Ticket)
+    void Complete(lf::InboundStaging& Staging, const FMassLuauFlowFragment& Binding,
+        uint32& Token, FLuauFlowActionTicket& Ticket)
     {
+        if (Ticket.GetRuntimeId() != Binding.RuntimeId || Ticket.GetHandle() != Binding.Handle ||
+            Ticket.GetStartEpoch() != Binding.HostEpoch) return;
         if (Ticket.GetToken() != Token)
         {
             bFailed.store(true, std::memory_order_relaxed);
@@ -66,7 +69,6 @@ public:
     bool Failed() const { return bFailed.load(std::memory_order_relaxed); }
 
 private:
-    lf::InboundStaging& Staging;
     FCriticalSection ShardLocks[UMassLuauFlowGatherProcessor::ReceiptShardCount];
     std::atomic<bool> bFailed{false};
 };
@@ -214,6 +216,71 @@ void UMassLuauFlowDespawnFreezeProcessor::Execute(FMassEntityManager&, FMassExec
     });
 }
 
+struct UMassLuauFlowGatherProcessor::FRouteCache
+{
+    struct FRoute
+    {
+        uint32 Key;
+        uint64 Generation;
+        lf::InboundStaging* Staging;
+        FGatherReceipts* Receipts;
+    };
+
+    TArray<FRoute> Active;
+    TMap<uint32, int32> ByKey;
+    // Locks must stay at stable addresses even when the number of worlds grows.
+    TArray<TUniquePtr<FGatherReceipts>> Writers;
+#if WITH_DEV_AUTOMATION_TESTS
+    uint32 Rebuilds = 0;
+#endif
+
+    void Refresh(ULuauFlowSubsystem& Root)
+    {
+        const auto Keys = Root.GetRuntimeKeys();
+        Active.Reserve(Keys.Num());
+        int32 Count = 0;
+        bool bChanged = false;
+        for (uint32 Key : Keys)
+        {
+            auto* Flow = Root.FindRuntime(Key);
+            if (!Flow || Flow->GetVMState() != ELuauFlowVMState::Running || Flow->IsDeterministicExecution() ||
+                Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor) continue;
+            auto* Mass = ULuauFlowMassSubsystem::Find(Root.GetWorld(), Key);
+            auto* Staging = Mass ? Mass->GetInboundStaging() : nullptr;
+            if (!Staging || Staging->GetShardCount() < FirstReceiptShard + ReceiptShardCount) continue;
+            if (Count == Writers.Num()) Writers.Add(MakeUnique<FGatherReceipts>());
+            Writers[Count]->Reset();
+            bChanged |= Count == Active.Num() || Active[Count].Key != Key;
+            const FRoute Route{Key, Flow->GetRuntimeId(), Staging, Writers[Count].Get()};
+            if (Count == Active.Num()) Active.Add(Route);
+            else Active[Count] = Route;
+            ++Count;
+        }
+        if (bChanged || Count != Active.Num())
+        {
+            Active.SetNum(Count, EAllowShrinking::No);
+            ByKey.Reset();
+            ByKey.Reserve(Count);
+            for (int32 Index = 0; Index < Count; ++Index) ByKey.Add(Active[Index].Key, Index);
+#if WITH_DEV_AUTOMATION_TESTS
+            ++Rebuilds;
+#endif
+        }
+    }
+
+    // Chunk-local hits (including a single world) need no hash lookup.
+    const FRoute* Find(const FMassLuauFlowFragment& Binding, const FRoute*& Cached) const
+    {
+        if (Cached->Key != Binding.RuntimeKey)
+        {
+            const int32* Index = ByKey.Find(Binding.RuntimeKey);
+            if (!Index) return nullptr;
+            Cached = &Active[*Index];
+        }
+        return Cached->Generation == Binding.RuntimeId ? Cached : nullptr;
+    }
+};
+
 UMassLuauFlowGatherProcessor::UMassLuauFlowGatherProcessor() : Movement(*this), Actions(*this)
 {
     ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::AllNetModes);
@@ -245,86 +312,83 @@ void UMassLuauFlowGatherProcessor::Execute(FMassEntityManager& Manager, FMassExe
     UWorld* World = Manager.GetWorld();
     auto* Root = ULuauFlowSubsystem::Find(World, 0);
     if (!Root) return;
+    if (!Routes) Routes = MakeShared<FRouteCache>();
+    Routes->Refresh(*Root);
+    const FRouteCache& Snapshot = *Routes;
+    if (Snapshot.Active.IsEmpty()) return;
 #if WITH_DEV_AUTOMATION_TESTS
     auto* const Audit = ScanCounts;
+    if (Audit) Audit->RouteRebuilds = Snapshot.Rebuilds;
 #endif
-    for (uint32 RuntimeKey : Root->GetRuntimeKeys())
+    Movement.ParallelForEachEntityChunk(Context, [&Snapshot
+#if WITH_DEV_AUTOMATION_TESTS
+        , Audit
+#endif
+    ](FMassExecutionContext& Chunk)
     {
-        auto* Flow = ULuauFlowSubsystem::Find(World, RuntimeKey);
-        if (!Flow || !Flow->ShouldRunVM() || Flow->IsDeterministicExecution() ||
-            Flow->GetCompletionAuthority() != ELuauFlowCompletionAuthority::HostExecutor)
-        {
-            continue;
-        }
-        auto* Mass = ULuauFlowMassSubsystem::Find(World, RuntimeKey);
-        lf::InboundStaging* Staging = Mass ? Mass->GetInboundStaging() : nullptr;
-        if (!Staging || Staging->GetShardCount() < FirstReceiptShard + ReceiptShardCount)
-        {
-            continue;
-        }
-
-        const uint64 Generation = Flow->GetRuntimeId();
-        FGatherReceipts Receipts(*Staging);
-        Movement.ParallelForEachEntityChunk(Context, [&Receipts, Generation, RuntimeKey
 #if WITH_DEV_AUTOMATION_TESTS
-            , Audit
+        if (Audit) Audit->Movement.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
 #endif
-        ](FMassExecutionContext& Chunk)
+        const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
+        const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
+        auto Moves = Chunk.GetMutableFragmentView<FMassLuauFlowStandardMoveFragment>();
+        auto Targets = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
+        const auto* Cached = Snapshot.Active.GetData();
+        for (auto It = Chunk.CreateEntityIterator(); It; ++It)
         {
-#if WITH_DEV_AUTOMATION_TESTS
-            if (Audit) Audit->Movement.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
-#endif
-            const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
-            const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
-            auto Moves = Chunk.GetMutableFragmentView<FMassLuauFlowStandardMoveFragment>();
-            auto Targets = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
-            for (auto It = Chunk.CreateEntityIterator(); It; ++It)
+            auto& Move = Moves[It];
+            auto& Target = Targets[It];
+            if (Move.ActiveMoveToken != 0 && CanGather(Bindings[It]))
             {
-                if (Bindings[It].RuntimeKey != RuntimeKey || Bindings[It].RuntimeId != Generation) continue;
-                auto& Move = Moves[It];
-                auto& Target = Targets[It];
-                if (Move.ActiveMoveToken != 0 && CanGather(Bindings[It]))
+                const auto* Route = Snapshot.Find(Bindings[It], Cached);
+                if (!Route) continue;
+                Target.DistanceToGoal = static_cast<float>(FVector::Dist(Transforms[It].GetTransform().GetLocation(), Target.Center));
+                if (Target.DistanceToGoal <= Target.SlackRadius)
                 {
-                    Target.DistanceToGoal = static_cast<float>(FVector::Dist(Transforms[It].GetTransform().GetLocation(), Target.Center));
-                    if (Target.DistanceToGoal <= Target.SlackRadius)
-                    {
-                        Receipts.Complete(Move.ActiveMoveToken, Move.ActiveMoveTicket);
-                    }
+                    Route->Receipts->Complete(*Route->Staging, Bindings[It], Move.ActiveMoveToken, Move.ActiveMoveTicket);
                 }
             }
-        }, FMassEntityQuery::EParallelExecutionFlags::Force);
+        }
+    }, FMassEntityQuery::EParallelExecutionFlags::Force);
 
-        const float DeltaTime = Context.GetDeltaTimeSeconds();
-        Actions.ParallelForEachEntityChunk(Context, [&Receipts, DeltaTime, RuntimeKey, Generation
+    const float DeltaTime = Context.GetDeltaTimeSeconds();
+    Actions.ParallelForEachEntityChunk(Context, [&Snapshot, DeltaTime
 #if WITH_DEV_AUTOMATION_TESTS
-            , Audit
+        , Audit
 #endif
-        ](FMassExecutionContext& Chunk)
+    ](FMassExecutionContext& Chunk)
+    {
+#if WITH_DEV_AUTOMATION_TESTS
+        if (Audit) Audit->Actions.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
+#endif
+        const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
+        auto States = Chunk.GetMutableFragmentView<FMassLuauFlowActionStateFragment>();
+        const auto* Cached = Snapshot.Active.GetData();
+        for (auto It = Chunk.CreateEntityIterator(); It; ++It)
         {
-#if WITH_DEV_AUTOMATION_TESTS
-            if (Audit) Audit->Actions.fetch_add(Chunk.GetNumEntities(), std::memory_order_relaxed);
-#endif
-            const auto Bindings = Chunk.GetFragmentView<FMassLuauFlowFragment>();
-            auto States = Chunk.GetMutableFragmentView<FMassLuauFlowActionStateFragment>();
-            for (auto It = Chunk.CreateEntityIterator(); It; ++It)
+            auto& Action = States[It];
+            if (Action.ActiveActionToken != 0 && CanGather(Bindings[It]))
             {
-                if (Bindings[It].RuntimeKey != RuntimeKey || Bindings[It].RuntimeId != Generation) continue;
-                auto& Action = States[It];
-                if (Action.ActiveActionToken != 0 && CanGather(Bindings[It]))
+                const auto* Route = Snapshot.Find(Bindings[It], Cached);
+                if (!Route) continue;
+                Action.ActionRemainingTime = FMath::Max(0.0f, Action.ActionRemainingTime - DeltaTime);
+                if (Action.ActionRemainingTime <= 0.0f)
                 {
-                    Action.ActionRemainingTime = FMath::Max(0.0f, Action.ActionRemainingTime - DeltaTime);
-                    if (Action.ActionRemainingTime <= 0.0f)
-                    {
-                        Receipts.Complete(Action.ActiveActionToken, Action.ActiveActionTicket);
-                    }
+                    Route->Receipts->Complete(*Route->Staging, Bindings[It], Action.ActiveActionToken, Action.ActiveActionTicket);
                 }
             }
-        }, FMassEntityQuery::EParallelExecutionFlags::Force);
+        }
+    }, FMassEntityQuery::EParallelExecutionFlags::Force);
 
-        if (Receipts.Failed())
-        {
+    // Both synchronous queries have joined. Release borrowed staging pointers before
+    // reporting any fault, since a callback may tear down another runtime.
+    for (auto& Route : Routes->Active) Route.Staging = nullptr;
+    for (const auto& Route : Snapshot.Active)
+    {
+        if (!Route.Receipts->Failed()) continue;
+        auto* Flow = Root->FindRuntime(Route.Key);
+        if (Flow && Flow->GetRuntimeId() == Route.Generation)
             Flow->FaultRuntime(TEXT("LuauFlow Mass Gather could not stage an action receipt"));
-        }
     }
 }
 

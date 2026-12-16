@@ -56,6 +56,7 @@ public:
     {
         std::atomic<int32> Movement{0};
         std::atomic<int32> Actions{0};
+        uint32 RouteRebuilds = 0;
     };
     FScanCounts* ScanCounts = nullptr;
 #endif
@@ -65,6 +66,8 @@ protected:
     void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 private:
+    struct FRouteCache;
+    TSharedPtr<FRouteCache> Routes;
     FMassEntityQuery Movement;
     FMassEntityQuery Actions;
 };
