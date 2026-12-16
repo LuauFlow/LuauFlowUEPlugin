@@ -409,6 +409,61 @@ bool FLuauFlowRuntimeIsolationTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowObserveInstances, "LuauFlow.Core.ObserveExistingInstances", LuauFlowTestFlags)
+
+bool FLuauFlowObserveInstances::RunTest(const FString&)
+{
+    const FLuauFlowTestScript Script(TEXT("local b = require('@luauflow/boot') require('@luauflow/core').name('RoomEntity') return b"));
+    TArray<uint32> Observed, Removed;
+    FLuauFlowTestWorld TestWorld;
+    auto* Root = TestWorld.GetSubsystem();
+    if (!TestTrue(TEXT("Create existing instances"), Script.bSaved && Root &&
+        Root->CreateRuntime(900001) && Root->CreateRuntime(3) && Root->CreateRuntime(11))) return false;
+    const auto Subscription = Root->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateLambda([&](ULuauFlowSubsystem& Instance) { Observed.Add(Instance.GetRuntimeKey()); }),
+        FOnLuauFlowInstance::FDelegate::CreateLambda([&](ULuauFlowSubsystem& Instance) { Removed.Add(Instance.GetRuntimeKey()); }));
+    const TArray<uint32> Keys{0, 3, 11, 900001};
+    TestTrue(TEXT("Replay in key order including the default"), Observed == Keys);
+    FLuauFlowWorldConfig Config;
+    Config.EntryModule = Script.EntryModule;
+    TArray<FLuauFlowRuntimeEntityRef> Refs;
+    for (uint32 Key : Keys)
+    {
+        auto* Instance = Root->FindRuntime(Key);
+        Instance->OnConfigureRuntimeDelegate.AddLambda([&Script](FLuauFlowRuntimeBootContext& Context)
+        {
+            Context.RegisterScriptRoot(TEXT("wp9-test"), Script.Directory);
+        });
+        if (!TestTrue(TEXT("Boot each world"), Instance->BootWithConfig(Config))) return false;
+        const auto Id = Instance->GetRuntime()->GetNameTable().Find("RoomEntity");
+        const auto Entity = Instance->CreateEntity(ELuauFlowHostType::Virtual, Id, 0, 0);
+        TestTrue(TEXT("Instance-local EntityId"), Entity.IsValid() && (Refs.IsEmpty() || Refs[0].Entity == Entity));
+        Refs.Add(FLuauFlowRuntimeEntityRef{Instance->GetRuntimeId(), Entity});
+    }
+    for (int32 Index = 0; Index < Keys.Num(); ++Index)
+        for (int32 Other = 0; Other < Keys.Num(); ++Other)
+            TestEqual(TEXT("Equal handle cannot cross generations"), Root->FindRuntime(Keys[Index])->IsCurrent(Refs[Other]), Index == Other);
+
+    if (!TestTrue(TEXT("Recreate"), Root->DestroyRuntime(3) && Root->CreateRuntime(3))) return false;
+    TestTrue(TEXT("Observe recreation"), Observed.Num() == 5 && Observed.Last() == 3 && Removed.Num() == 1 && Removed[0] == 3);
+    Root->OnInstanceAdded.Remove(Subscription.Added);
+    Root->OnInstanceRemoving.Remove(Subscription.Removing);
+    Root->DestroyRuntime(3);
+    TestEqual(TEXT("Unsubscribed"), Removed.Num(), 1);
+    Observed.Reset();
+    const auto DuringReplay = Root->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateLambda([&](ULuauFlowSubsystem& Instance)
+        {
+            Observed.Add(Instance.GetRuntimeKey());
+            if (!Instance.GetRuntimeKey()) TestTrue(TEXT("Destroy a later key"), Root->DestroyRuntime(11));
+        }),
+        FOnLuauFlowInstance::FDelegate::CreateLambda([](ULuauFlowSubsystem&) {}));
+    Root->OnInstanceAdded.Remove(DuringReplay.Added);
+    Root->OnInstanceRemoving.Remove(DuringReplay.Removing);
+    TestTrue(TEXT("Recheck each key before replay"), Observed.Num() == 2 && Observed[0] == 0 && Observed[1] == 900001);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowStepDriverSelectionTest, "LuauFlow.Core.StepDriverSelection", LuauFlowTestFlags)
 
 bool FLuauFlowStepDriverSelectionTest::RunTest(const FString&)

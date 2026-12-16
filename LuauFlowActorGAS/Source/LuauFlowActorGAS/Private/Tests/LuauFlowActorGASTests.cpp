@@ -772,7 +772,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuauFlowGASInstanceIsolation, "LuauFlow.ActorG
 bool FLuauFlowGASInstanceIsolation::RunTest(const FString&)
 {
     FGASTestWorld Fixture;
+    auto* Root = ULuauFlowGASSubsystem::Find(Fixture.World, 0);
+    if (!TestNotNull(TEXT("GAS root"), Root)) return false;
+    Fixture.Flow->OnInstanceAdded.RemoveAll(Root);
+    Fixture.Flow->OnInstanceRemoving.RemoveAll(Root);
     if (!TestNotNull(TEXT("New runtime"), Fixture.Flow->CreateRuntime(7))) return false;
+    Root->ObserveRuntimes();
     auto* Gas = ULuauFlowGASSubsystem::Find(Fixture.World, 7);
     if (!TestNotNull(TEXT("Actor and GAS listeners are order independent"), Gas)) return false;
     TestTrue(TEXT("Separate adapters"), Gas != ULuauFlowGASSubsystem::Find(Fixture.World, 0));

@@ -257,10 +257,14 @@ void ULuauFlowActorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     FlowSubsystem = Collection.InitializeDependency<ULuauFlowSubsystem>();
-    if (!FlowSubsystem) return;
-    FlowSubsystem->OnInstanceAdded.AddUObject(this, &ULuauFlowActorSubsystem::AddInstance);
-    FlowSubsystem->OnInstanceRemoving.AddUObject(this, &ULuauFlowActorSubsystem::RemoveInstance);
-    AttachInstance();
+    if (FlowSubsystem) ObserveRuntimes();
+}
+
+void ULuauFlowActorSubsystem::ObserveRuntimes()
+{
+    FlowSubsystem->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowActorSubsystem::AddInstance),
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowActorSubsystem::RemoveInstance));
 }
 
 ULuauFlowActorSubsystem* ULuauFlowActorSubsystem::Find(const UWorld* World, uint32 Key)
@@ -281,7 +285,13 @@ ULuauFlowActorSubsystem* ULuauFlowActorSubsystem::EnsureInstance(ULuauFlowSubsys
 void ULuauFlowActorSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 {
     const uint32 Key = RuntimeContext.GetRuntimeKey();
-    if (!Key || Instances.Contains(Key)) return;
+    if (FlowSubsystem->FindRuntime(Key) != &RuntimeContext) return;
+    if (!Key)
+    {
+        if (!Dispatcher) AttachInstance();
+        return;
+    }
+    if (Instances.Contains(Key)) return;
     auto* Child = NewObject<ULuauFlowActorSubsystem>(GetWorld(), NAME_None, RF_Transient);
     Child->InstanceKey = Key;
     Child->FlowSubsystem = &RuntimeContext;
@@ -292,12 +302,15 @@ void ULuauFlowActorSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 
 void ULuauFlowActorSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
 {
+    const auto* Existing = Instances.Find(RuntimeContext.GetRuntimeKey());
+    if (!Existing || (*Existing)->FlowSubsystem != &RuntimeContext) return;
     TObjectPtr<ULuauFlowActorSubsystem> Child;
     if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
 }
 
 void ULuauFlowActorSubsystem::AttachInstance()
 {
+    FlowSubsystem->ReportMissedBoot(TEXT("Actor dispatcher, cleanup and queries"));
     Dispatcher = MakeUnique<FLuauFlowActorDispatcher>(*this);
     ConfigureRuntimeHandle = FlowSubsystem->OnConfigureRuntimeDelegate.AddUObject(
         this, &ULuauFlowActorSubsystem::ConfigureRuntime);

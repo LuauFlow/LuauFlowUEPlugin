@@ -39,6 +39,8 @@ public:
     static ULuauFlowActorSubsystem* Find(const UWorld* World, uint32 Key);
     uint32 GetRuntimeKey() const { return InstanceKey; }
 private:
+    friend class FLuauFlowActorInstanceIsolation;
+    void ObserveRuntimes();
     void AttachInstance();
     static bool CanOwnComponent(const ULuauFlowComponent& Component, uint32 Key);
     void AddInstance(ULuauFlowSubsystem& RuntimeContext);

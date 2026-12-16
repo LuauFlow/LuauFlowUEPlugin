@@ -75,10 +75,14 @@ void ULuauFlowMassSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     Flow = Collection.InitializeDependency<ULuauFlowSubsystem>();
     Entities = Collection.InitializeDependency<UMassEntitySubsystem>();
-    if (!Flow) return;
-    Flow->OnInstanceAdded.AddUObject(this, &ULuauFlowMassSubsystem::AddInstance);
-    Flow->OnInstanceRemoving.AddUObject(this, &ULuauFlowMassSubsystem::RemoveInstance);
-    AttachInstance();
+    if (Flow && Entities) ObserveRuntimes();
+}
+
+void ULuauFlowMassSubsystem::ObserveRuntimes()
+{
+    Flow->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowMassSubsystem::AddInstance),
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowMassSubsystem::RemoveInstance));
 }
 
 ULuauFlowMassSubsystem* ULuauFlowMassSubsystem::Find(const UWorld* World, uint32 Key)
@@ -91,7 +95,13 @@ ULuauFlowMassSubsystem* ULuauFlowMassSubsystem::Find(const UWorld* World, uint32
 void ULuauFlowMassSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 {
     const uint32 Key = RuntimeContext.GetRuntimeKey();
-    if (!Key || Instances.Contains(Key)) return;
+    if (Flow->FindRuntime(Key) != &RuntimeContext) return;
+    if (!Key)
+    {
+        if (!Dispatcher) AttachInstance();
+        return;
+    }
+    if (Instances.Contains(Key)) return;
     auto* Child = NewObject<ULuauFlowMassSubsystem>(GetWorld(), NAME_None, RF_Transient);
     Child->InstanceKey = Key;
     Child->Flow = &RuntimeContext;
@@ -103,8 +113,20 @@ void ULuauFlowMassSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 
 void ULuauFlowMassSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
 {
+    const auto* Existing = Instances.Find(RuntimeContext.GetRuntimeKey());
+    if (!Existing || (*Existing)->Flow != &RuntimeContext) return;
     TObjectPtr<ULuauFlowMassSubsystem> Child;
     if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
+}
+
+void ULuauFlowMassSubsystem::RegisterPendingPhaseDriver()
+{
+    if (!bPhaseDriverPending || Flow->GetVMState() == ELuauFlowVMState::Booting) return;
+    bPhaseDriverPending = false;
+    if (!Flow->RegisterStepDriverProvider(*PhaseDriver))
+    {
+        UE_LOG(LogLuauFlow, Error, TEXT("RuntimeKey %u could not register the MassPhase step driver"), InstanceKey);
+    }
 }
 
 void ULuauFlowMassSubsystem::AttachInstance()
@@ -115,15 +137,19 @@ void ULuauFlowMassSubsystem::AttachInstance()
     }
 
     PhaseDriver = MakeUnique<FPhaseDriver>();
+    Flow->ReportMissedBoot(TEXT("Mass dispatcher, lifecycle and queries"));
     Dispatcher = MakeUnique<FLuauFlowMassDispatcher>(*this);
     QueryProvider = MakeUnique<FLuauFlowMassQueryProvider>(*this);
     if (!InstanceKey) RegisterMassQueryFragment(*FTransformFragment::StaticStruct(), EMassFragmentAccessScope::Indirect);
 
-    // Register the world-owned capability before Runtime can boot. The phase processor consumes it.
-    if (!Flow->RegisterStepDriverProvider(*PhaseDriver))
+    // A host initialized from a Boot callback cannot change the active driver selection.
+    // Register on startup (or failed-boot cleanup) so the next boot can select MassPhase.
+    if (Flow->GetVMState() == ELuauFlowVMState::Booting)
     {
-        UE_LOG(LogLuauFlow, Error, TEXT("LuauFlow Mass could not register the MassPhase step driver"));
+        Flow->OnRuntimeStartedDelegate.AddUObject(this, &ULuauFlowMassSubsystem::RegisterPendingPhaseDriver);
+        Flow->OnRuntimeResetDelegate.AddUObject(this, &ULuauFlowMassSubsystem::RegisterPendingPhaseDriver);
     }
+    else RegisterPendingPhaseDriver();
     Flow->OnConfigureRuntimeDelegate.AddUObject(this, &ULuauFlowMassSubsystem::ConfigureRuntime);
     Flow->OnRuntimeStartedDelegate.AddUObject(this, &ULuauFlowMassSubsystem::BindExistingEntities);
     Flow->OnCheckHostIdle.AddWeakLambda(this, [this](bool& bIdle)

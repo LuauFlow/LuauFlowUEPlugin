@@ -171,11 +171,14 @@ void FLuauFlowEditorVisLog::Attach(UWorld* World)
     {
         return;
     }
-    for (uint32 Key : Subsystem->GetRuntimeKeys())
-        if (auto* Current = Subsystem->FindRuntime(Key)) AttachInstance(*Current);
-    auto& Root = Observers.FindChecked(Subsystem);
-    Root.Added = Subsystem->OnInstanceAdded.AddRaw(this, &FLuauFlowEditorVisLog::AttachInstance);
-    Root.Removing = Subsystem->OnInstanceRemoving.AddRaw(this, &FLuauFlowEditorVisLog::DetachInstance);
+    const auto Subscription = Subsystem->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateRaw(this, &FLuauFlowEditorVisLog::AttachInstance),
+        FOnLuauFlowInstance::FDelegate::CreateRaw(this, &FLuauFlowEditorVisLog::DetachInstance));
+    if (auto* Root = Observers.Find(Subsystem))
+    {
+        Root->Added = Subscription.Added;
+        Root->Removing = Subscription.Removing;
+    }
 }
 
 void FLuauFlowEditorVisLog::DetachInstance(ULuauFlowSubsystem& Instance)

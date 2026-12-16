@@ -42,6 +42,8 @@ public:
     static ULuauFlowMassSubsystem* Find(const UWorld* World, uint32 Key);
     uint32 GetRuntimeKey() const { return InstanceKey; }
 private:
+    friend class FLuauFlowMassInstanceIsolation;
+    void ObserveRuntimes();
     void AttachInstance();
     void AddInstance(ULuauFlowSubsystem& RuntimeContext);
     void RemoveInstance(ULuauFlowSubsystem& RuntimeContext);
@@ -95,6 +97,8 @@ private:
     class FPhaseDriver;
     void ConfigureRuntime(class FLuauFlowRuntimeBootContext& BootContext);
     void ClearBindings();
+    void RegisterPendingPhaseDriver();
+    bool bPhaseDriverPending = true;
     void BindExistingEntities();
     void BindObservedEntity(FMassEntityHandle Entity);
     void DrainPendingLifecycle();

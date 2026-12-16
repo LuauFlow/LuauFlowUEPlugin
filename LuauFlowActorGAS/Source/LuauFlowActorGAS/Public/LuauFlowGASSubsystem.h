@@ -45,6 +45,8 @@ public:
     static ULuauFlowGASSubsystem* Find(const UWorld* World, uint32 Key);
     uint32 GetRuntimeKey() const { return InstanceKey; }
 private:
+    friend class FLuauFlowGASInstanceIsolation;
+    void ObserveRuntimes();
     void AttachInstance();
     void AddInstance(ULuauFlowSubsystem& RuntimeContext);
     void RemoveInstance(ULuauFlowSubsystem& RuntimeContext);

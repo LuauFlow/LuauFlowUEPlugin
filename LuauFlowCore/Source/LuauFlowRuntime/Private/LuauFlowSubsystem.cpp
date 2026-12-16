@@ -419,12 +419,39 @@ ULuauFlowSubsystem* ULuauFlowSubsystem::FindRuntime(uint32 Key) const
     if (!IsInGameThread() || bDeinitializing) return nullptr;
     if (InstanceKey == Key) return const_cast<ULuauFlowSubsystem*>(this);
     if (InstanceKey != 0) return Find(GetWorld(), Key);
-    return Instances.FindRef(Key).Get();
+    auto* Instance = Instances.FindRef(Key).Get();
+    return Instance && !Instance->bDeinitializing ? Instance : nullptr;
 }
 
 bool ULuauFlowSubsystem::IsCurrent(const FLuauFlowRuntimeEntityRef& Ref) const
 {
     return IsInGameThread() && Runtime && Runtime->IsCurrent({Ref.RuntimeId, LuauFlow::FromUE(Ref.Entity)});
+}
+
+FLuauFlowInstanceSubscription ULuauFlowSubsystem::ObserveInstances(FOnLuauFlowInstance::FDelegate Added,
+    FOnLuauFlowInstance::FDelegate Removing)
+{
+    check(IsInGameThread());
+    if (InstanceKey || bDeinitializing || !Added.IsBound() || !Removing.IsBound()) return {};
+    const FLuauFlowInstanceSubscription Subscription{OnInstanceAdded.Add(Added), OnInstanceRemoving.Add(Removing)};
+    // A listener may create or remove other worlds. Never hold registry iterators across callbacks.
+    const TArray<uint32> Snapshot = OrderedKeys;
+    for (uint32 Key : Snapshot)
+    {
+        if (auto* Current = FindRuntime(Key))
+            Added.ExecuteIfBound(*Current);
+    }
+    return Subscription;
+}
+
+void ULuauFlowSubsystem::ReportMissedBoot(const TCHAR* Capabilities) const
+{
+    if (VMState == ELuauFlowVMState::Running || VMState == ELuauFlowVMState::DebugPaused ||
+        VMState == ELuauFlowVMState::Booting)
+    {
+        UE_LOG(LogLuauFlow, Warning, TEXT("RuntimeKey %u missed Boot configuration for %s. Restart this runtime to register these capabilities."),
+            InstanceKey, Capabilities);
+    }
 }
 
 ULuauFlowSubsystem* ULuauFlowSubsystem::CreateRuntime(uint32 Key)

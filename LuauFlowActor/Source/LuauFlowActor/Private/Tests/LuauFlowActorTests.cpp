@@ -365,8 +365,16 @@ bool FLuauFlowActorInstanceIsolation::RunTest(const FString&)
     const FActorTestScript Script(MovementScript);
     FActorTestWorld World;
     if (!TestTrue(TEXT("Boot default instance"), Script.bSaved && World.Boot(&Script))) return false;
+    // Miss a creation notification, then run the production subscription and replay path.
+    World.Flow->OnInstanceAdded.RemoveAll(World.Actors);
+    World.Flow->OnInstanceRemoving.RemoveAll(World.Actors);
     auto* Other = World.Flow->CreateRuntime(5);
+    World.Actors->ObserveRuntimes();
     if (!TestNotNull(TEXT("Create secondary"), Other)) return false;
+    auto* Late = ULuauFlowActorSubsystem::Find(World.World, 5);
+    if (!TestNotNull(TEXT("Late Actor adapter"), Late)) return false;
+    World.Flow->OnInstanceAdded.Broadcast(*Other);
+    TestTrue(TEXT("Repeated notification is idempotent"), Late == ULuauFlowActorSubsystem::Find(World.World, 5));
     FLuauFlowWorldConfig Config = World.Flow->GetWorldConfig();
     if (!TestTrue(TEXT("Boot secondary"), Other->RegisterStepDriverProvider(Secondary) && Other->BootWithConfig(Config))) return false;
     const auto FirstExecutor = MakeShared<FTestExecutor>(*World.Flow);
@@ -388,9 +396,26 @@ bool FLuauFlowActorInstanceIsolation::RunTest(const FString&)
     ULuauFlowComponent* Selected = nullptr;
     TestTrue(TEXT("Live binding wins over differently configured siblings"),
         ULuauFlowComponent::ResolveOwnerBinding(Second->GetOwner(), Selected) && Selected == Second);
+    const auto OldTicket = SecondExecutor->Tickets[0];
+    bool bObservedRemoval = false;
+    const auto OnRemoving = World.Flow->OnInstanceRemoving.AddLambda([&](ULuauFlowSubsystem& Removed)
+    {
+        bObservedRemoval = true;
+        TestNull(TEXT("Teardown cannot recreate an adapter"), World.Actors->EnsureInstance(Removed));
+    });
     TestTrue(TEXT("Destroy only secondary"), World.Flow->DestroyRuntime(5));
+    World.Flow->OnInstanceRemoving.Remove(OnRemoving);
+    TestTrue(TEXT("Observed removal"), bObservedRemoval);
     TestTrue(TEXT("Only default remains bound"), First->GetHandle().IsValid() && !Second->GetHandle().IsValid());
     TestNull(TEXT("Unknown host has no fallback"), ULuauFlowActorSubsystem::Find(World.World, 5));
+    auto* Replacement = World.Flow->CreateRuntime(5);
+    if (!TestTrue(TEXT("Reboot same key"), Replacement && Replacement->RegisterStepDriverProvider(Secondary) &&
+        Replacement->BootWithConfig(Config))) return false;
+    auto* ReplacementActor = ULuauFlowActorSubsystem::Find(World.World, 5);
+    TestTrue(TEXT("Replacement adapter owns new runtime"), ReplacementActor && ReplacementActor->FlowSubsystem == Replacement);
+    TestTrue(TEXT("Reject old receipt after recreation"),
+        Replacement->SubmitActionDone(OldTicket, lf::gen::Core::ActionResult::Succeeded) == lf::BufferStatus::InvalidTicket);
+    TestTrue(TEXT("Remove replacement"), World.Flow->DestroyRuntime(5));
     return true;
 }
 

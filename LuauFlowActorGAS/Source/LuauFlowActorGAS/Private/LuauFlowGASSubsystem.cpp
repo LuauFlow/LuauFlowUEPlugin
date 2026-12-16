@@ -179,10 +179,14 @@ void ULuauFlowGASSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     Flow = Collection.InitializeDependency<ULuauFlowSubsystem>();
     Actors = Collection.InitializeDependency<ULuauFlowActorSubsystem>();
-    if (!Flow) return;
-    Flow->OnInstanceAdded.AddUObject(this, &ULuauFlowGASSubsystem::AddInstance);
-    Flow->OnInstanceRemoving.AddUObject(this, &ULuauFlowGASSubsystem::RemoveInstance);
-    AttachInstance();
+    if (Flow && Actors) ObserveRuntimes();
+}
+
+void ULuauFlowGASSubsystem::ObserveRuntimes()
+{
+    Flow->ObserveInstances(
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowGASSubsystem::AddInstance),
+        FOnLuauFlowInstance::FDelegate::CreateUObject(this, &ULuauFlowGASSubsystem::RemoveInstance));
 }
 
 ULuauFlowGASSubsystem* ULuauFlowGASSubsystem::Find(const UWorld* World, uint32 Key)
@@ -195,7 +199,13 @@ ULuauFlowGASSubsystem* ULuauFlowGASSubsystem::Find(const UWorld* World, uint32 K
 void ULuauFlowGASSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 {
     const uint32 Key = RuntimeContext.GetRuntimeKey();
-    if (!Key || Instances.Contains(Key)) return;
+    if (Flow->FindRuntime(Key) != &RuntimeContext) return;
+    if (!Key)
+    {
+        if (!Dispatcher) AttachInstance();
+        return;
+    }
+    if (Instances.Contains(Key)) return;
     auto* Child = NewObject<ULuauFlowGASSubsystem>(GetWorld(), NAME_None, RF_Transient);
     Child->InstanceKey = Key;
     Child->Flow = &RuntimeContext;
@@ -208,12 +218,16 @@ void ULuauFlowGASSubsystem::AddInstance(ULuauFlowSubsystem& RuntimeContext)
 
 void ULuauFlowGASSubsystem::RemoveInstance(ULuauFlowSubsystem& RuntimeContext)
 {
+    const auto* Existing = Instances.Find(RuntimeContext.GetRuntimeKey());
+    if (!Existing || (*Existing)->Flow != &RuntimeContext) return;
     TObjectPtr<ULuauFlowGASSubsystem> Child;
     if (Instances.RemoveAndCopyValue(RuntimeContext.GetRuntimeKey(), Child)) Child->Deinitialize();
 }
 
 void ULuauFlowGASSubsystem::AttachInstance()
 {
+    if (bEnableForWorld || Flow->GetWorldConfig().EntryModule == TEXT("@luauflow-actor-gas/boot"))
+        Flow->ReportMissedBoot(TEXT("ActorGAS protocol, dispatcher and queries"));
     Dispatcher = MakeUnique<FLuauFlowGASDispatcher>(*this);
     ConfigureDelegate = Flow->OnConfigureRuntimeDelegate.AddUObject(this, &ULuauFlowGASSubsystem::ConfigureRuntime);
     RuntimeResetDelegate = Flow->OnRuntimeResetDelegate.AddUObject(this, &ULuauFlowGASSubsystem::InvalidateExecutionFormulas);
@@ -233,11 +247,14 @@ void ULuauFlowGASSubsystem::Deinitialize()
         for (auto& Pair : Instances) Pair.Value->Deinitialize();
         Instances.Reset();
     }
-    Flow->OnConfigureRuntimeDelegate.Remove(ConfigureDelegate);
-    Flow->OnRuntimeResetDelegate.Remove(RuntimeResetDelegate);
-    Flow->OnRuntimeUnavailableDelegate.Remove(RuntimeUnavailableDelegate);
-    Flow->OnOutboundReadyDelegate.Remove(OutboundDelegate);
-    Actors->OnCancelActionDelegate.Remove(CancelDelegate);
+    if (Flow)
+    {
+        Flow->OnConfigureRuntimeDelegate.Remove(ConfigureDelegate);
+        Flow->OnRuntimeResetDelegate.Remove(RuntimeResetDelegate);
+        Flow->OnRuntimeUnavailableDelegate.Remove(RuntimeUnavailableDelegate);
+        Flow->OnOutboundReadyDelegate.Remove(OutboundDelegate);
+    }
+    if (Actors) Actors->OnCancelActionDelegate.Remove(CancelDelegate);
     FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollectDelegate);
     ClearBridges();
     InvalidateExecutionFormulas();

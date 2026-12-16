@@ -24,6 +24,11 @@ struct FLuauFlowRuntimeEntityRef
     FLuauFlowHandle Entity;
 };
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnLuauFlowInstance, ULuauFlowSubsystem&);
+struct FLuauFlowInstanceSubscription
+{
+    FDelegateHandle Added;
+    FDelegateHandle Removing;
+};
 
 // Runs on the game thread before the native handle is destroyed. Return false to reject destruction.
 DECLARE_DELEGATE_RetVal_OneParam(bool, FOnLuauFlowBeforeDestroyEntity, FLuauFlowHandle);
@@ -117,6 +122,10 @@ public:
     bool RestartRuntime(uint32 Key);
     TConstArrayView<uint32> GetRuntimeKeys() const { return OrderedKeys; }
     bool IsCurrent(const FLuauFlowRuntimeEntityRef& Ref) const;
+    // Subscribe on the registry owner before replaying a stable, ordered key snapshot (including key 0).
+    FLuauFlowInstanceSubscription ObserveInstances(FOnLuauFlowInstance::FDelegate Added,
+        FOnLuauFlowInstance::FDelegate Removing);
+    void ReportMissedBoot(const TCHAR* Capabilities) const;
     FOnLuauFlowInstance OnInstanceAdded;
     FOnLuauFlowInstance OnInstanceRemoving;
     static FLuauFlowWorldConfig ResolveConfig(const FLuauFlowWorldConfig& Config);
