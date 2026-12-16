@@ -313,4 +313,10 @@ function M.write_ApplyEffectToTarget(w: Wire.Writer, target: number, payload: Ap
     return Shape.write(M.Meta[M.Id.ApplyEffectToTarget], w, target, payload)
 end
 
+M.MapFunctions = table.freeze({
+    [M.Id.GameplayTagChanged] = M.read_GameplayTagChanged,
+    [M.Id.GameplayEventReceived] = M.read_GameplayEventReceived,
+    [M.Id.CancelAbility] = M.write_CancelAbility,
+    [M.Id.ApplyEffect] = M.write_ApplyEffect,
+} :: { [number]: any })
 return table.freeze(M)

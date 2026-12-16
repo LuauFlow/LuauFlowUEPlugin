@@ -511,15 +511,31 @@ private:
     std::uint16_t m_SetByCallerCount = 0;
 };
 
+inline constexpr std::array<lf::MapField, 2> GameplayTagChangedMapFields{{
+    {"Tag", "name", 0, 4, false},
+    {"NewCount", "i32", 4, 4, false},
+}};
+inline constexpr std::array<lf::MapField, 3> GameplayEventReceivedMapFields{{
+    {"EventTag", "name", 0, 4, false},
+    {"Instigator", "handle", 4, 8, false},
+    {"Magnitude", "f32", 12, 4, false},
+}};
+inline constexpr std::array<lf::MapField, 1> CancelAbilityMapFields{{
+    {"AbilityTag", "name", 0, 4, false},
+}};
+inline constexpr std::array<lf::MapField, 2> ApplyEffectMapFields{{
+    {"EffectName", "name", 0, 4, false},
+    {"Level", "f32", 4, 4, false},
+}};
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 8> Messages{{
-    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, 8, 8, 8, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:i32:4"},
-    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:handle:8,12:f32:4"},
+    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, 8, 8, 8, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:i32:4", GameplayTagChangedMapFields},
+    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:handle:8,12:f32:4", GameplayEventReceivedMapFields},
     {AbilityScriptStartedView::MessageId, AbilityScriptStartedView::Dir, 38, 40, 552, false, 0, lf::DispatchMode::None, ValidateAbilityScriptStartedPayload, nullptr, false},
     {TryActivateAbility::MessageId, TryActivateAbility::Dir, 8, 8, 8, true, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
-    {CancelAbility::MessageId, CancelAbility::Dir, 4, 4, 4, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4"},
-    {ApplyEffect::MessageId, ApplyEffect::Dir, 8, 8, 8, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4,4:f32:4"},
+    {CancelAbility::MessageId, CancelAbility::Dir, 4, 4, 4, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4", CancelAbilityMapFields},
+    {ApplyEffect::MessageId, ApplyEffect::Dir, 8, 8, 8, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4,4:f32:4", ApplyEffectMapFields},
     {AbilityScriptFinished::MessageId, AbilityScriptFinished::Dir, 9, 9, 9, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:Core.ActionResult/u8:1,1:name:4,5:i32:4"},
     {ApplyEffectToTargetView::MessageId, ApplyEffectToTargetView::Dir, 21, 23, 535, true, 0, lf::DispatchMode::Range, ValidateApplyEffectToTargetPayload, VisitApplyEffectToTargetHandles, true},
 }};
