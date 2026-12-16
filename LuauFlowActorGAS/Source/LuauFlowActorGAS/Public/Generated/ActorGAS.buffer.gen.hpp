@@ -514,13 +514,13 @@ private:
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 8> Messages{{
-    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, 8, 8, 8, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
-    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {GameplayTagChanged::MessageId, GameplayTagChanged::Dir, 8, 8, 8, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:i32:4"},
+    {GameplayEventReceived::MessageId, GameplayEventReceived::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:handle:8,12:f32:4"},
     {AbilityScriptStartedView::MessageId, AbilityScriptStartedView::Dir, 38, 40, 552, false, 0, lf::DispatchMode::None, ValidateAbilityScriptStartedPayload, nullptr, false},
     {TryActivateAbility::MessageId, TryActivateAbility::Dir, 8, 8, 8, true, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
-    {CancelAbility::MessageId, CancelAbility::Dir, 4, 4, 4, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
-    {ApplyEffect::MessageId, ApplyEffect::Dir, 8, 8, 8, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
-    {AbilityScriptFinished::MessageId, AbilityScriptFinished::Dir, 9, 9, 9, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false},
+    {CancelAbility::MessageId, CancelAbility::Dir, 4, 4, 4, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4"},
+    {ApplyEffect::MessageId, ApplyEffect::Dir, 8, 8, 8, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:name:4,4:f32:4"},
+    {AbilityScriptFinished::MessageId, AbilityScriptFinished::Dir, 9, 9, 9, false, 0, lf::DispatchMode::Range, nullptr, nullptr, false, "v1/0:Core.ActionResult/u8:1,1:name:4,5:i32:4"},
     {ApplyEffectToTargetView::MessageId, ApplyEffectToTargetView::Dir, 21, 23, 535, true, 0, lf::DispatchMode::Range, ValidateApplyEffectToTargetPayload, VisitApplyEffectToTargetHandles, true},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
